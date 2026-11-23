@@ -36,12 +36,225 @@ function Admin(){const [session,setSession]=useState<any>(null);const [email,set
  async function loadShop(){const {data}=await supabase.from('shop_members').select('shop:shops(id,name,slug,bw_price,color_price)').eq('user_id',session.user.id).limit(1).maybeSingle();if(data?.shop){const s=data.shop as unknown as Shop;setShop(s);loadOrders(s.id);}}
  async function loadOrders(shopId:string){setLoading(true);const {data,error}=await supabase.from('orders').select('*,items:order_items(*)').eq('shop_id',shopId).order('created_at',{ascending:false}).limit(100);if(error)setError(error.message);else setOrders((data||[]) as Order[]);setLoading(false);}
  async function login(e:React.FormEvent){e.preventDefault();setError('');const {error}=await supabase.auth.signInWithPassword({email,password});if(error)setError(error.message);}
+
+ 
+async function forgotPassword() {
+  setError('');
+
+  if (!email) {
+    setError('Please enter your email address first.');
+    return;
+  }
+
+  const { error } = await supabase.auth.resetPasswordForEmail(email, {
+    redirectTo: 'https://printqr-multishop.netlify.app/reset-password',
+  });
+
+  if (error) {
+    setError(error.message);
+  } else {
+    alert('Password reset email sent. Please check your inbox.');
+  }
+}
  async function createShop(e:React.FormEvent){e.preventDefault();setError('');const slug=newShop.toLowerCase().trim().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'');const {error}=await supabase.rpc('create_shop_for_current_user',{shop_name:newShop.trim(),shop_slug:slug});if(error){setError(error.message);return;}await loadShop();}
  async function status(id:string,status:string){const {error}=await supabase.from('orders').update({status}).eq('id',id);if(error)setError(error.message);else if(shop)loadOrders(shop.id);}
  async function printFile(item:OrderItem){const {data,error}=await supabase.storage.from('print-files').createSignedUrl(item.file_path,120);if(error){setError(error.message);return;}const w=window.open(data.signedUrl,'_blank');if(!w)setError('Please allow pop-ups to open the print document.');}
  if(!configured)return <main className="narrow"><SetupNotice/><div className="panel"><h2>Admin dashboard</h2><p>After connecting Supabase, shop owners can sign in here.</p></div></main>;
- if(!session)return <main className="narrow"><form className="panel form" onSubmit={login}><div className="eyebrow">SHOP OWNER ACCESS</div><h1>Admin login</h1><p className="muted">Sign in with your shop owner account.</p><div className="field"><label>Email</label><input type="email" required value={email} onChange={e=>setEmail(e.target.value)}/></div><div className="field"><label>Password</label><input type="password" required value={password} onChange={e=>setPassword(e.target.value)}/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Sign in</button><p className="muted tiny">New shop owners: create an account in Supabase Auth first, then sign in.</p></form></main>;
+ if(!session)return <main className="narrow"><form className="panel form" onSubmit={login}><div className="eyebrow">SHOP OWNER ACCESS</div><h1>Admin login</h1><p className="muted">Sign in with your shop owner account.</p><div className="field"><label>Email</label><input type="email" required value={email} onChange={e=>setEmail(e.target.value)}/></div><div className="field"><label>Password</label><input type="password" required value={password} onChange={e=>setPassword(e.target.value)}/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Sign in</button>
+ 
+ <button
+  type="button"
+  className="btn full"
+  onClick={forgotPassword}
+>
+  Forgot password?
+</button><p className="muted tiny">New shop owners: create an account in Supabase Auth first, then sign in.</p></form></main>;
  if(!shop)return <main className="narrow"><form className="panel form" onSubmit={createShop}><div className="eyebrow">GET STARTED</div><h1>Create your shop</h1><p className="muted">Your shop gets its own customer link and QR code.</p><div className="field"><label>Shop name</label><input required value={newShop} onChange={e=>setNewShop(e.target.value)} placeholder="e.g. Sri Lakshmi Xerox"/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Create shop <Plus size={16}/></button><button type="button" className="btn secondary full" onClick={()=>supabase.auth.signOut()}>Sign out</button></form></main>;
  const url=`${window.location.origin}/s/${shop.slug}`;return <main className="dashboard"><div className="dashhead"><div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders.</p></div><button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div><div className="dashgrid"><section className="panel qrpanel"><h3><QrCode size={18}/> Your shop QR code</h3><div className="qr"><QRCodeSVG value={url} size={180} level="H" includeMargin/></div><p className="tiny muted">Print this QR and display it at your shop.</p><a href={url} target="_blank" rel="noreferrer" className="link">Open customer page <ExternalLink size={14}/></a><button className="btn secondary full" onClick={()=>{const svg=document.querySelector('.qr svg') as SVGElement|null;if(!svg)return;const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${shop.slug}-qr.svg`;a.click();URL.revokeObjectURL(a.href);}}>Download QR code</button></section><section className="panel metrics"><div><span>Total orders</span><b>{orders.length}</b></div><div><span>New orders</span><b>{orders.filter(o=>o.status==='new').length}</b></div><div><span>Completed sales</span><b>{money(orders.filter(o=>o.status==='completed').reduce((s,o)=>s+Number(o.total),0))}</b></div><div><span>Pricing</span><b>{money(shop.bw_price)} / {money(shop.color_price)}</b></div></section></div><div className="ordershead"><h2>Orders</h2><button className="btn secondary" onClick={()=>loadOrders(shop.id)}><RefreshCw size={15}/> Refresh</button></div>{error&&<p className="message">{error}</p>}{loading?<p className="muted">Loading orders…</p>:orders.length===0?<div className="panel empty"><Clock3 size={28}/><h3>No orders yet</h3><p>Orders sent through your QR code will appear here.</p></div>:<div className="orderlist">{orders.map(o=><article className="panel order" key={o.id}><div className="orderinfo"><div><b>{o.order_number}</b><span className={`status ${o.status}`}>{o.status}</span></div><p>{o.customer_name}{o.customer_phone?` · ${o.customer_phone}`:''}</p><small>{new Date(o.created_at).toLocaleString()}</small></div><div className="orderamount"><b>{money(o.total)}</b><button className="btn secondary smallbtn" onClick={()=>setSelected(selected?.id===o.id?null:o)}>Details</button></div>{selected?.id===o.id&&<div className="orderdetails">{(o.items||[]).map(item=><div className="itemrow" key={item.id}><div><FileText size={16}/><span>{item.file_name}</span><small>{item.print_type==='bw'?'B&W':'Colour'} · {item.pages} page(s) · {item.copies} copies</small></div><button className="btn primary smallbtn" onClick={()=>printFile(item)}>Open to print <Printer size={14}/></button></div>)}<div className="statusactions"><button className="btn secondary smallbtn" onClick={()=>status(o.id,'processing')}>Mark processing</button><button className="btn primary smallbtn" onClick={()=>status(o.id,'completed')}>Complete order <Check size={14}/></button><button className="btn danger smallbtn" onClick={()=>status(o.id,'cancelled')}>Cancel</button></div></div>}</article>)}</div>}</main>;
 }
-export default function App(){return <><Header/><Routes><Route path="/" element={<Home/>}/><Route path="/s/:slug" element={<ShopPage/>}/><Route path="/admin" element={<Admin/>}/><Route path="*" element={<Home/>}/></Routes><footer>PrintQR · Simple online ordering for independent Xerox shops</footer></>}
+
+function ResetPassword() {
+  const [checking, setChecking] = useState(true);
+  const [recoverySession, setRecoverySession] = useState(false);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    let mounted = true;
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY' && session) {
+        setRecoverySession(true);
+        setChecking(false);
+      }
+    });
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!mounted) return;
+
+      const query = new URLSearchParams(window.location.search);
+      const hash = new URLSearchParams(
+        window.location.hash.replace(/^#/, '')
+      );
+
+      const isRecoveryLink =
+        query.get('type') === 'recovery' ||
+        hash.get('type') === 'recovery' ||
+        query.has('code');
+
+      if (data.session && isRecoveryLink) {
+        setRecoverySession(true);
+      }
+
+      setChecking(false);
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  async function updatePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setError('');
+
+    if (password.length < 8) {
+      setError('Your password must contain at least 8 characters.');
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      setError('The passwords do not match.');
+      return;
+    }
+
+    setBusy(true);
+
+    const { error } = await supabase.auth.updateUser({
+      password,
+    });
+
+    if (error) {
+      setError(error.message);
+    } else {
+      setSuccess(true);
+    }
+
+    setBusy(false);
+  }
+
+  if (checking) {
+    return (
+      <main className="narrow">
+        <div className="panel">
+          <p>Verifying your password reset link…</p>
+        </div>
+      </main>
+    );
+  }
+
+  if (!recoverySession) {
+    return (
+      <main className="narrow">
+        <div className="panel">
+          <h2>Invalid or expired reset link</h2>
+          <p className="muted">
+            Please request a new password reset email from the admin login page.
+          </p>
+          <button
+            className="btn primary full"
+            onClick={() => navigate('/admin')}
+          >
+            Back to admin login
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (success) {
+    return (
+      <main className="narrow">
+        <div className="panel success">
+          <Check size={36} />
+          <h2>Password updated!</h2>
+          <p>You can now continue to your shop admin dashboard.</p>
+          <button
+            className="btn primary full"
+            onClick={() => navigate('/admin')}
+          >
+            Continue to admin
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <main className="narrow">
+      <form className="panel form" onSubmit={updatePassword}>
+        <div className="eyebrow">ACCOUNT SECURITY</div>
+        <h1>Set a new password</h1>
+        <p className="muted">
+          Choose a new password for your PrintQR shop owner account.
+        </p>
+
+        <div className="field">
+          <label>New password</label>
+          <input
+            type="password"
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={password}
+            onChange={e => setPassword(e.target.value)}
+            placeholder="At least 8 characters"
+          />
+        </div>
+
+        <div className="field">
+          <label>Confirm new password</label>
+          <input
+            type="password"
+            required
+            minLength={8}
+            autoComplete="new-password"
+            value={confirmPassword}
+            onChange={e => setConfirmPassword(e.target.value)}
+            placeholder="Enter the password again"
+          />
+        </div>
+
+        {error && <p className="message">{error}</p>}
+
+        <button className="btn primary full" disabled={busy}>
+          {busy ? 'Updating password…' : 'Update password'}
+        </button>
+      </form>
+    </main>
+  );
+}
+ export default function App() {
+  return (
+    <>
+      <Header />
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/s/:slug" element={<ShopPage />} />
+        <Route path="/admin" element={<Admin />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route path="*" element={<Home />} />
+      </Routes>
+      <footer>
+        PrintQR · Simple online ordering for independent Xerox shops
+      </footer>
+    </>
+  );
+}
