@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase, configured } from './supabase';
-import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2 } from 'lucide-react';
+import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2, Search, Copy, Share2, Volume2, VolumeX } from 'lucide-react';
 
 type Shop = {id:string;name:string;slug:string;bw_price:number;color_price:number;bw_single_price:number;color_single_price:number;bw_double_price:number;color_double_price:number;upi_id:string|null};
 type Order = {id:string;order_number:string;customer_name:string;customer_phone:string|null;status:string;total:number;created_at:string;payment_method:string;payment_status:string;paid_at:string|null;items?:OrderItem[]};
@@ -23,6 +23,37 @@ const makeUploadId=()=>{
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,ch=>{const r=Math.random()*16|0;return (ch==='x'?r:(r&3|8)).toString(16);});
 };
 
+function playOrderChime(){
+  try{
+    const AudioCtx=window.AudioContext||(window as any).webkitAudioContext;
+    if(!AudioCtx)return;
+    const ctx=new AudioCtx();
+    const osc=ctx.createOscillator();
+    const gain=ctx.createGain();
+    osc.type='sine';
+    osc.frequency.setValueAtTime(660,ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880,ctx.currentTime+0.14);
+    gain.gain.setValueAtTime(0.12,ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001,ctx.currentTime+0.35);
+    osc.connect(gain);gain.connect(ctx.destination);
+    osc.start();osc.stop(ctx.currentTime+0.36);
+    setTimeout(()=>ctx.close().catch(()=>{}),500);
+  }catch{}
+}
+
+function speakNewOrder(orderNumber?:string,_customerName?:string){
+  playOrderChime();
+  try{
+    if(!('speechSynthesis' in window))return;
+    window.speechSynthesis.cancel();
+    const numPart=orderNumber?` ${orderNumber.replace(/-/g,' ')}`:'';
+    const utter=new SpeechSynthesisUtterance(`Annaa order vachindhi!${numPart}`);
+    utter.rate=1.06;
+    utter.pitch=1.18;
+    window.speechSynthesis.speak(utter);
+  }catch{}
+}
+
 function SetupNotice(){return <div className="notice"><b>Backend setup required</b><p>This project is ready to connect, but it needs your own free Supabase project credentials and database setup before real orders can be received.</p><a href="https://supabase.com/dashboard" target="_blank" rel="noreferrer">Create a Supabase project <ExternalLink size={14}/></a></div>}
 
 function Header(){
@@ -41,8 +72,6 @@ type LayoutGroup = { id: string; fileIds: string[]; columns: number; rows: numbe
 
 const A4_PORTRAIT: [number, number] = [595.28, 841.89];
 
-// Safely convert PDF bytes to a Blob using a standalone ArrayBuffer.
-// This avoids TypeScript's BlobPart / ArrayBufferLike incompatibility.
 function pdfBytesToBlob(bytes: Uint8Array): Blob {
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
@@ -125,8 +154,6 @@ function ShopPage(){
  const [customCols,setCustomCols]=useState(2);
  const [customRows,setCustomRows]=useState(2);
  const [orientation,setOrientation]=useState<'portrait'|'landscape'>('portrait');
-
- // Required state for custom A4 grid margins and spacing.
  const [gridMargin,setGridMargin]=useState(24);
  const [gridGap,setGridGap]=useState(10);
 
@@ -289,6 +316,7 @@ function ShopPage(){
     <section className="preview-panel">
      <div className="section-heading"><div><b>File preview</b><small>Move the slider to inspect every uploaded file.</small></div><span className="count-pill">{previewIndex+1} / {entries.length}</span></div>
      <div className={`preview-stage ${entries[previewIndex]?.printType==='bw'?'preview-bw':''}`}>{previewUrl&&(isPdf(entries[previewIndex].file)?<iframe title="Uploaded PDF preview" src={previewUrl} />:<img src={previewUrl} alt={entries[previewIndex].file.name}/> )}</div>
+     {previewUrl&&isPdf(entries[previewIndex].file)&&<div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:8,flexWrap:'wrap'}}><small className="muted tiny">On older phones where inline PDF preview looks blank, open the file directly:</small><a className="btn secondary smallbtn" href={previewUrl} target="_blank" rel="noreferrer">Open PDF <ExternalLink size={12}/></a></div>}
      <div className="preview-mode-note"><span className={entries[previewIndex]?.printType==='bw'?'mode-bw':'mode-color'}>{entries[previewIndex]?.printType==='bw'?'B&W preview':'Colour preview'}</span><small>{entries[previewIndex]?.printType==='bw'?'The preview is shown in grayscale. PDF files are sent unchanged; set the shop printer to grayscale when printing. Image files are converted to grayscale in the print-ready PDF.':'The original colour appearance is preserved.'}</small></div>
      <div className="preview-controls"><button type="button" className="btn secondary smallbtn" disabled={previewIndex===0} onClick={()=>setPreviewIndex(i=>Math.max(0,i-1))}>Previous</button><input aria-label="Preview file number" type="range" min="0" max={Math.max(0,entries.length-1)} value={previewIndex} onChange={e=>setPreviewIndex(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={previewIndex===entries.length-1} onClick={()=>setPreviewIndex(i=>Math.min(entries.length-1,i+1))}>Next</button></div>
      <div className="current-file"><b>{entries[previewIndex].file.name}</b><span>{entries[previewIndex].pages} page(s)</span></div>
@@ -383,11 +411,29 @@ function Admin(){
  const [shop,setShop]=useState<Shop|null>(null); const [orders,setOrders]=useState<Order[]>([]); const [earnings,setEarnings]=useState<Earning[]>([]); const [deletingOrderId,setDeletingOrderId]=useState<string|null>(null);
  const [error,setError]=useState(''); const [newShop,setNewShop]=useState(''); const [loading,setLoading]=useState(false);
  const [selected,setSelected]=useState<Order|null>(null); const [savingSettings,setSavingSettings]=useState(false);
- const [rates,setRates]=useState({bw_single_price:'3',color_single_price:'5',bw_double_price:'3',color_double_price:'5',upi_id:''});
+ const [settingsForm,setSettingsForm]=useState({name:'',bw_single_price:'3',color_single_price:'5',bw_double_price:'3',color_double_price:'5',upi_id:''});
+ const [orderSearch,setOrderSearch]=useState('');
+ const [statusFilter,setStatusFilter]=useState<'all'|'new'|'processing'|'completed'|'cancelled'>('all');
+ const [copiedLink,setCopiedLink]=useState(false);
+ const [voiceEnabled,setVoiceEnabled]=useState(()=>localStorage.getItem('printqr-voice-alert')==='on');
+ const voiceEnabledRef=useRef(voiceEnabled);
+ voiceEnabledRef.current=voiceEnabled;
 
+ useEffect(()=>{localStorage.setItem('printqr-voice-alert',voiceEnabled?'on':'off');},[voiceEnabled]);
  useEffect(()=>{if(!configured)return;supabase.auth.getSession().then(({data})=>setSession(data.session));const {data:{subscription}}=supabase.auth.onAuthStateChange((_e,s)=>setSession(s));return()=>subscription.unsubscribe();},[]);
  useEffect(()=>{if(!session)return;loadShop();},[session]);
- useEffect(()=>{if(!shop)return;const channel=supabase.channel(`shop-orders-${shop.id}`).on('postgres_changes',{event:'*',schema:'public',table:'orders',filter:`shop_id=eq.${shop.id}`},()=>{void loadOrders(shop.id);void loadEarnings(shop.id);}).subscribe();return()=>{supabase.removeChannel(channel);};},[shop?.id]);
+ useEffect(()=>{
+  if(!shop)return;
+  const channel=supabase.channel(`shop-orders-${shop.id}`).on('postgres_changes',{event:'*',schema:'public',table:'orders',filter:`shop_id=eq.${shop.id}`},payload=>{
+   if(payload.eventType==='INSERT'&&voiceEnabledRef.current){
+    const row=payload.new as Partial<Order>;
+    speakNewOrder(row.order_number,row.customer_name);
+   }
+   void loadOrders(shop.id);
+   void loadEarnings(shop.id);
+  }).subscribe();
+  return()=>{supabase.removeChannel(channel);};
+ },[shop?.id]);
 
  async function loadShop(){
   const {data,error}=await supabase.from('shop_members').select('shop:shops(id,name,slug,bw_price,color_price,bw_single_price,color_single_price,bw_double_price,color_double_price,upi_id)').eq('user_id',session.user.id).limit(1).maybeSingle();
@@ -395,7 +441,7 @@ function Admin(){
   if(data?.shop){
    const s=data.shop as unknown as Shop;
    setShop(s);
-   setRates({bw_single_price:String(s.bw_single_price??s.bw_price??3),color_single_price:String(s.color_single_price??s.color_price??5),bw_double_price:String(s.bw_double_price??s.bw_price??3),color_double_price:String(s.color_double_price??s.color_price??5),upi_id:s.upi_id||''});
+   setSettingsForm({name:s.name||'',bw_single_price:String(s.bw_single_price??s.bw_price??3),color_single_price:String(s.color_single_price??s.color_price??5),bw_double_price:String(s.bw_double_price??s.bw_price??3),color_double_price:String(s.color_double_price??s.color_price??5),upi_id:s.upi_id||''});
    await Promise.all([loadOrders(s.id),loadEarnings(s.id)]);
   }
  }
@@ -450,9 +496,11 @@ function Admin(){
 
  async function saveSettings(e:React.FormEvent){
   e.preventDefault();if(!shop)return;
+  const trimmedName=settingsForm.name.trim();
+  if(!trimmedName){setError('Shop name cannot be empty.');return;}
   setSavingSettings(true);setError('');
-  const payload={bw_single_price:Number(rates.bw_single_price),color_single_price:Number(rates.color_single_price),bw_double_price:Number(rates.bw_double_price),color_double_price:Number(rates.color_double_price),bw_price:Number(rates.bw_single_price),color_price:Number(rates.color_single_price),upi_id:rates.upi_id.trim()||null};
-  if(Object.values(payload).some(v=>typeof v==='number'&&(!Number.isFinite(v)||v<0))){setError('Rates must be valid non-negative amounts.');setSavingSettings(false);return;}
+  const payload={name:trimmedName,bw_single_price:Number(settingsForm.bw_single_price),color_single_price:Number(settingsForm.color_single_price),bw_double_price:Number(settingsForm.bw_double_price),color_double_price:Number(settingsForm.color_double_price),bw_price:Number(settingsForm.bw_single_price),color_price:Number(settingsForm.color_single_price),upi_id:settingsForm.upi_id.trim()||null};
+  if([payload.bw_single_price,payload.color_single_price,payload.bw_double_price,payload.color_double_price].some(v=>!Number.isFinite(v)||v<0)){setError('Rates must be valid non-negative amounts.');setSavingSettings(false);return;}
   const {error}=await supabase.from('shops').update(payload).eq('id',shop.id);
   if(error)setError(error.message);
   else{setShop({...shop,...payload});setError('Shop settings saved.');}
@@ -514,6 +562,15 @@ function Admin(){
   if(!w)setError('Please allow pop-ups to open the print document.');
  }
 
+ const filteredOrders=useMemo(()=>{
+  const q=orderSearch.trim().toLowerCase();
+  return orders.filter(o=>{
+   if(statusFilter!=='all'&&o.status!==statusFilter)return false;
+   if(!q)return true;
+   return o.order_number.toLowerCase().includes(q)||o.customer_name.toLowerCase().includes(q)||(o.customer_phone||'').toLowerCase().includes(q);
+  });
+ },[orders,orderSearch,statusFilter]);
+
  if(!configured)return <main className="narrow"><SetupNotice/><div className="panel"><h2>Admin dashboard</h2><p>After connecting Supabase, shop owners can sign in here.</p></div></main>;
 
  if(!session)return (
@@ -540,9 +597,27 @@ function Admin(){
  const url=`${window.location.origin}/s/${shop.slug}`;
 
  return <main className="dashboard">
-  <div className="dashhead"><div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders.</p></div><button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div>
+  <div className="dashhead">
+   <div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders.</p></div>
+   <div style={{display:'flex',gap:8,flexWrap:'wrap',alignItems:'center'}}>
+    <button type="button" className={`btn smallbtn ${voiceEnabled?'primary':'secondary'}`} onClick={()=>{const next=!voiceEnabled;setVoiceEnabled(next);if(next)speakNewOrder();}} title="Speak out when a new order arrives">
+     {voiceEnabled?<Volume2 size={15}/>:<VolumeX size={15}/>} {voiceEnabled?'Voice alert ON':'Voice alert OFF'}
+    </button>
+    <button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button>
+   </div>
+  </div>
   <div className="dashgrid">
-   <section className="panel qrpanel"><h3><QrCode size={18}/> Your shop QR code</h3><div className="qr"><QRCodeSVG value={url} size={180} level="H" includeMargin/></div><p className="tiny muted">Print this QR and display it at your shop.</p><a href={url} target="_blank" rel="noreferrer" className="link">Open customer page <ExternalLink size={14}/></a><button className="btn secondary full" onClick={()=>{const svg=document.querySelector('.qr svg') as SVGElement|null;if(!svg)return;const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${shop.slug}-qr.svg`;a.click();URL.revokeObjectURL(a.href);}}>Download QR code</button></section>
+   <section className="panel qrpanel">
+    <h3><QrCode size={18}/> Your shop QR code</h3>
+    <div className="qr"><QRCodeSVG value={url} size={180} level="H" includeMargin/></div>
+    <p className="tiny muted">Print this QR and display it at your shop.</p>
+    <a href={url} target="_blank" rel="noreferrer" className="link">Open customer page <ExternalLink size={14}/></a>
+    <div style={{display:'grid',gap:8}}>
+     <button type="button" className="btn secondary full" onClick={()=>{navigator.clipboard?.writeText(url);setCopiedLink(true);setTimeout(()=>setCopiedLink(false),2000);}}><Copy size={14}/> {copiedLink?'Copied shop link!':'Copy customer link'}</button>
+     {typeof navigator!=='undefined'&&'share' in navigator&&<button type="button" className="btn secondary full" onClick={()=>navigator.share({title:shop.name,text:`Send print orders online to ${shop.name}`,url}).catch(()=>{})}><Share2 size={14}/> Share link (WhatsApp)</button>}
+     <button className="btn secondary full" onClick={()=>{const svg=document.querySelector('.qr svg') as SVGElement|null;if(!svg)return;const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${shop.slug}-qr.svg`;a.click();URL.revokeObjectURL(a.href);}}>Download QR code</button>
+    </div>
+   </section>
    <section className="panel metrics">
     <div><span>Total orders</span><b>{orders.length}</b></div>
     <div><span>New orders</span><b>{orders.filter(o=>o.status==='new').length}</b></div>
@@ -554,21 +629,37 @@ function Admin(){
   </div>
 
   <form className="panel form settings-panel" onSubmit={saveSettings}>
-   <div><div className="eyebrow">SHOP SETTINGS</div><h2>Printing rates & UPI</h2><p className="muted tiny">All rates are charged per physical A4 sheet. Double-side means front and back of one sheet.</p></div>
+   <div><div className="eyebrow">SHOP SETTINGS</div><h2>Shop name, rates & UPI</h2><p className="muted tiny">Renaming your shop updates the dashboard and customer page while keeping your existing QR code working. All rates are per physical A4 sheet.</p></div>
+   <div className="field"><label>Shop name</label><input required value={settingsForm.name} onChange={e=>setSettingsForm(v=>({...v,name:e.target.value}))} placeholder="Your shop name"/></div>
    <div className="rate-grid">
-    <label>B&W single-side (₹)<input type="number" min="0" step="0.01" value={rates.bw_single_price} onChange={e=>setRates(v=>({...v,bw_single_price:e.target.value}))}/></label>
-    <label>Colour single-side (₹)<input type="number" min="0" step="0.01" value={rates.color_single_price} onChange={e=>setRates(v=>({...v,color_single_price:e.target.value}))}/></label>
-    <label>B&W double-side (₹)<input type="number" min="0" step="0.01" value={rates.bw_double_price} onChange={e=>setRates(v=>({...v,bw_double_price:e.target.value}))}/></label>
-    <label>Colour double-side (₹)<input type="number" min="0" step="0.01" value={rates.color_double_price} onChange={e=>setRates(v=>({...v,color_double_price:e.target.value}))}/></label>
+    <label>B&W single-side (₹)<input type="number" min="0" step="0.01" value={settingsForm.bw_single_price} onChange={e=>setSettingsForm(v=>({...v,bw_single_price:e.target.value}))}/></label>
+    <label>Colour single-side (₹)<input type="number" min="0" step="0.01" value={settingsForm.color_single_price} onChange={e=>setSettingsForm(v=>({...v,color_single_price:e.target.value}))}/></label>
+    <label>B&W double-side (₹)<input type="number" min="0" step="0.01" value={settingsForm.bw_double_price} onChange={e=>setSettingsForm(v=>({...v,bw_double_price:e.target.value}))}/></label>
+    <label>Colour double-side (₹)<input type="number" min="0" step="0.01" value={settingsForm.color_double_price} onChange={e=>setSettingsForm(v=>({...v,color_double_price:e.target.value}))}/></label>
    </div>
-   <div className="field"><label>Shop UPI ID</label><input value={rates.upi_id} onChange={e=>setRates(v=>({...v,upi_id:e.target.value}))} placeholder="yourshop@upi"/></div>
+   <div className="field"><label>Shop UPI ID</label><input value={settingsForm.upi_id} onChange={e=>setSettingsForm(v=>({...v,upi_id:e.target.value}))} placeholder="yourshop@upi"/></div>
    <button className="btn primary" disabled={savingSettings}>{savingSettings?'Saving…':'Save shop settings'}</button>
   </form>
 
   <div className="ordershead"><h2>Orders</h2><button className="btn secondary" onClick={()=>Promise.all([loadOrders(shop.id),loadEarnings(shop.id)])}><RefreshCw size={15}/> Refresh</button></div>
+
+  <div style={{display:'grid',gap:10,marginBottom:14}}>
+   <div style={{position:'relative',display:'flex',alignItems:'center'}}>
+    <Search size={15} style={{position:'absolute',left:12,opacity:.6}}/>
+    <input style={{width:'100%',height:40,border:'1px solid #d9deea',borderRadius:10,padding:'0 12px 0 36px',font:"13px 'DM Sans'"}} value={orderSearch} onChange={e=>setOrderSearch(e.target.value)} placeholder="Search by PQ order number, customer name or phone…"/>
+   </div>
+   <div style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+    {(['all','new','processing','completed','cancelled'] as const).map(tab=>(
+     <button key={tab} type="button" className={`btn smallbtn ${statusFilter===tab?'primary':'secondary'}`} onClick={()=>setStatusFilter(tab)}>
+      {tab==='all'?`All (${orders.length})`:`${tab[0].toUpperCase()+tab.slice(1)} (${orders.filter(o=>o.status===tab).length})`}
+     </button>
+    ))}
+   </div>
+  </div>
+
   {error&&<p className="message">{error}</p>}
-  {loading?<p className="muted">Loading orders…</p>:orders.length===0?<div className="panel empty"><Clock3 size={28}/><h3>No orders yet</h3><p>Orders sent through your QR code will appear here.</p></div>:<div className="orderlist">
-   {orders.map(o=><article className="panel order" key={o.id}>
+  {loading?<p className="muted">Loading orders…</p>:filteredOrders.length===0?<div className="panel empty"><Clock3 size={28}/><h3>{orders.length===0?'No orders yet':'No matching orders'}</h3><p>{orders.length===0?'Orders sent through your QR code will appear here.':'Try clearing your search or switching filter tabs.'}</p></div>:<div className="orderlist">
+   {filteredOrders.map(o=><article className="panel order" key={o.id}>
     <div className="orderinfo"><div><b>{o.order_number}</b><span className={`status ${o.status}`}>{o.status}</span><span className="status">{o.payment_status==='paid'?'paid':'payment pending'}</span></div><p>{o.customer_name}{o.customer_phone?` · ${o.customer_phone}`:''}</p><small>{new Date(o.created_at).toLocaleString()} · {o.payment_method==='upi'?'UPI':'Pay at counter'}</small></div>
     <div className="orderamount"><b>{money(o.total)}</b><button className="btn secondary smallbtn" onClick={()=>setSelected(selected?.id===o.id?null:o)}>Details / edit</button></div>
     {selected?.id===o.id&&<div className="orderdetails">
