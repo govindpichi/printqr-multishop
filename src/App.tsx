@@ -1,4 +1,3 @@
-
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
@@ -380,7 +379,7 @@ function ShopPage(){
 
 function Admin(){
  const [session,setSession]=useState<any>(null);
- const [email,setEmail]=useState(''); const [password,setPassword]=useState('');
+ const [oauthLoading,setOauthLoading]=useState(false);
  const [shop,setShop]=useState<Shop|null>(null); const [orders,setOrders]=useState<Order[]>([]); const [earnings,setEarnings]=useState<Earning[]>([]); const [deletingOrderId,setDeletingOrderId]=useState<string|null>(null);
  const [error,setError]=useState(''); const [newShop,setNewShop]=useState(''); const [loading,setLoading]=useState(false);
  const [selected,setSelected]=useState<Order|null>(null); const [savingSettings,setSavingSettings]=useState(false);
@@ -428,13 +427,17 @@ function Admin(){
   setEarnings(all);
  }
 
- async function login(e:React.FormEvent){e.preventDefault();setError('');const {error}=await supabase.auth.signInWithPassword({email,password});if(error)setError(error.message);}
-
- async function forgotPassword(){
+ async function signInWithGoogle(){
   setError('');
-  if(!email){setError('Please enter your email address first.');return;}
-  const {error}=await supabase.auth.resetPasswordForEmail(email,{redirectTo:'https://printqr-multishop.netlify.app/reset-password'});
-  if(error)setError(error.message);else alert('Password reset email sent. Please check your inbox.');
+  setOauthLoading(true);
+  const {error}=await supabase.auth.signInWithOAuth({
+   provider:'google',
+   options:{redirectTo:`${window.location.origin}/admin`}
+  });
+  if(error){
+   setError(error.message);
+   setOauthLoading(false);
+  }
  }
 
  async function createShop(e:React.FormEvent){
@@ -513,7 +516,20 @@ function Admin(){
 
  if(!configured)return <main className="narrow"><SetupNotice/><div className="panel"><h2>Admin dashboard</h2><p>After connecting Supabase, shop owners can sign in here.</p></div></main>;
 
- if(!session)return <main className="narrow"><form className="panel form" onSubmit={login}><div className="eyebrow">SHOP OWNER ACCESS</div><h1>Admin login</h1><p className="muted">Sign in with your shop owner account.</p><div className="field"><label>Email</label><input type="email" required value={email} onChange={e=>setEmail(e.target.value)}/></div><div className="field"><label>Password</label><input type="password" required value={password} onChange={e=>setPassword(e.target.value)}/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Sign in</button><button type="button" className="btn full" onClick={forgotPassword}>Forgot password?</button><p className="muted tiny">New shop owners: create an account in Supabase Auth first, then sign in.</p></form></main>;
+ if(!session)return (
+  <main className="narrow">
+   <div className="panel form">
+    <div className="eyebrow">SHOP OWNER ACCESS</div>
+    <h1>Admin login</h1>
+    <p className="muted">Sign in with your Google account to manage your shop or create a new one.</p>
+    {error&&<p className="message">{error}</p>}
+    <button type="button" className="btn primary full" disabled={oauthLoading} onClick={signInWithGoogle}>
+     {oauthLoading ? 'Redirecting to Google…' : 'Continue with Google'}
+    </button>
+    <p className="muted tiny">New shop owners: sign in with Google to create your shop instantly.</p>
+   </div>
+  </main>
+ );
 
  if(!shop)return <main className="narrow"><form className="panel form" onSubmit={createShop}><div className="eyebrow">GET STARTED</div><h1>Create your shop</h1><p className="muted">Your shop gets its own customer link and QR code.</p><div className="field"><label>Shop name</label><input required value={newShop} onChange={e=>setNewShop(e.target.value)} placeholder="e.g. Sri Lakshmi Xerox"/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Create shop <Plus size={16}/></button><button type="button" className="btn secondary full" onClick={()=>supabase.auth.signOut()}>Sign out</button></form></main>;
 
