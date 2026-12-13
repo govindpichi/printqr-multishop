@@ -1,9 +1,9 @@
-
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase, configured } from './supabase';
-import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2 } from 'lucide-react';
+import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2, Volume2 } from 'lucide-react';
+import { OwnerStickyAd } from './OwnerStickyAd';
 
 type Shop = {id:string;name:string;slug:string;bw_price:number;color_price:number;bw_single_price:number;color_single_price:number;bw_double_price:number;color_double_price:number;upi_id:string|null};
 type Order = {id:string;order_number:string;customer_name:string;customer_phone:string|null;status:string;total:number;created_at:string;payment_method:string;payment_status:string;paid_at:string|null;items?:OrderItem[]};
@@ -23,6 +23,64 @@ const makeUploadId=()=>{
   }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,ch=>{const r=Math.random()*16|0;return (ch==='x'?r:(r&3|8)).toString(16);});
 };
+
+function playUrgentChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const notes = [
+      { freq: 880, start: 0, duration: 0.16 },
+      { freq: 1174.66, start: 0.18, duration: 0.24 },
+      { freq: 1174.66, start: 0.48, duration: 0.28 },
+    ];
+    notes.forEach(n => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(n.freq, ctx.currentTime + n.start);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + n.start);
+      gain.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + n.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + n.start + n.duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + n.start);
+      osc.stop(ctx.currentTime + n.start + n.duration + 0.03);
+    });
+    setTimeout(() => { ctx.close().catch(() => {}); }, 1300);
+  } catch {
+    // Ignore audio context errors when blocked before user gesture
+  }
+}
+
+function speakUrgentAlert(phrase: string, preferredVoiceName?: string) {
+  playUrgentChime();
+  try {
+    if (!('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    setTimeout(() => {
+      const utter = new SpeechSynthesisUtterance(phrase);
+      const voices = window.speechSynthesis.getVoices();
+      const chosen =
+        voices.find(v => preferredVoiceName && v.name === preferredVoiceName) ||
+        voices.find(v => /te(-|_)?IN|telugu/i.test(`${v.lang} ${v.name}`)) ||
+        voices.find(v => /en(-|_)?IN|india/i.test(`${v.lang} ${v.name}`)) ||
+        voices[0];
+      if (chosen) {
+        utter.voice = chosen;
+        utter.lang = chosen.lang;
+      } else {
+        utter.lang = 'en-IN';
+      }
+      utter.rate = 0.98;
+      utter.pitch = 1.05;
+      utter.volume = 1;
+      window.speechSynthesis.speak(utter);
+    }, 550);
+  } catch {
+    // Ignore speech synthesis errors on unsupported browsers
+  }
+}
 
 function SetupNotice(){return <div className="notice"><b>Backend setup required</b><p>This project is ready to connect, but it needs your own free Supabase project credentials and database setup before real orders can be received.</p><a href="https://supabase.com/dashboard" target="_blank" rel="noreferrer">Create a Supabase project <ExternalLink size={14}/></a></div>}
 
@@ -385,10 +443,26 @@ function Admin(){
  const [error,setError]=useState(''); const [newShop,setNewShop]=useState(''); const [loading,setLoading]=useState(false);
  const [selected,setSelected]=useState<Order|null>(null); const [savingSettings,setSavingSettings]=useState(false);
  const [rates,setRates]=useState({bw_single_price:'3',color_single_price:'5',bw_double_price:'3',color_double_price:'5',upi_id:''});
+ const [voices,setVoices]=useState<SpeechSynthesisVoice[]>([]);
+ const [selectedVoice,setSelectedVoice]=useState<string>(()=>localStorage.getItem('printqr-voice')||'');
+ const knownOrderIdsRef=useRef<Set<string>>(new Set());
+ const hasLoadedOrdersRef=useRef(false);
 
  useEffect(()=>{if(!configured)return;supabase.auth.getSession().then(({data})=>setSession(data.session));const {data:{subscription}}=supabase.auth.onAuthStateChange((_e,s)=>setSession(s));return()=>subscription.unsubscribe();},[]);
  useEffect(()=>{if(!session)return;loadShop();},[session]);
  useEffect(()=>{if(!shop)return;const channel=supabase.channel(`shop-orders-${shop.id}`).on('postgres_changes',{event:'*',schema:'public',table:'orders',filter:`shop_id=eq.${shop.id}`},()=>{void loadOrders(shop.id);void loadEarnings(shop.id);}).subscribe();return()=>{supabase.removeChannel(channel);};},[shop?.id]);
+
+ useEffect(()=>{
+  if(!('speechSynthesis' in window))return;
+  const updateVoices=()=>setVoices(window.speechSynthesis.getVoices());
+  updateVoices();
+  window.speechSynthesis.onvoiceschanged=updateVoices;
+  return()=>{window.speechSynthesis.onvoiceschanged=null;};
+ },[]);
+
+ useEffect(()=>{
+  localStorage.setItem('printqr-voice',selectedVoice);
+ },[selectedVoice]);
 
  async function loadShop(){
   const {data,error}=await supabase.from('shop_members').select('shop:shops(id,name,slug,bw_price,color_price,bw_single_price,color_single_price,bw_double_price,color_double_price,upi_id)').eq('user_id',session.user.id).limit(1).maybeSingle();
@@ -412,6 +486,13 @@ function Admin(){
    if(batch.length<pageSize)break;
    from+=pageSize;
   }
+  const incomingNew=all.filter(o=>!knownOrderIdsRef.current.has(o.id)&&o.status==='new');
+  knownOrderIdsRef.current=new Set(all.map(o=>o.id));
+  if(hasLoadedOrdersRef.current && incomingNew.length>0){
+   const latest=incomingNew[0];
+   speakUrgentAlert(`Annaa urgent! Kotha print order vachindhi from ${latest.customer_name}.`,selectedVoice);
+  }
+  hasLoadedOrdersRef.current=true;
   setOrders(all);setLoading(false);
  }
 
@@ -524,7 +605,7 @@ function Admin(){
  const url=`${window.location.origin}/s/${shop.slug}`;
 
  return <main className="dashboard">
-  <div className="dashhead"><div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders.</p></div><button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div>
+  <div className="dashhead"><div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders.</p></div><div style={{display:'flex',gap:'8px',flexWrap:'wrap',alignItems:'center'}}><button type="button" className="btn secondary" onClick={()=>speakUrgentAlert('Annaa urgent! Kotha print order vachindhi.',selectedVoice)}><Volume2 size={16}/> Test alert</button><button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div></div>
   <div className="dashgrid">
    <section className="panel qrpanel"><h3><QrCode size={18}/> Your shop QR code</h3><div className="qr"><QRCodeSVG value={url} size={180} level="H" includeMargin/></div><p className="tiny muted">Print this QR and display it at your shop.</p><a href={url} target="_blank" rel="noreferrer" className="link">Open customer page <ExternalLink size={14}/></a><button className="btn secondary full" onClick={()=>{const svg=document.querySelector('.qr svg') as SVGElement|null;if(!svg)return;const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${shop.slug}-qr.svg`;a.click();URL.revokeObjectURL(a.href);}}>Download QR code</button></section>
    <section className="panel metrics">
@@ -538,7 +619,7 @@ function Admin(){
   </div>
 
   <form className="panel form settings-panel" onSubmit={saveSettings}>
-   <div><div className="eyebrow">SHOP SETTINGS</div><h2>Printing rates & UPI</h2><p className="muted tiny">All rates are charged per physical A4 sheet. Double-side means front and back of one sheet.</p></div>
+   <div><div className="eyebrow">SHOP SETTINGS</div><h2>Printing rates, UPI & alert voice</h2><p className="muted tiny">All rates are charged per physical A4 sheet. Double-side means front and back of one sheet.</p></div>
    <div className="rate-grid">
     <label>B&W single-side (₹)<input type="number" min="0" step="0.01" value={rates.bw_single_price} onChange={e=>setRates(v=>({...v,bw_single_price:e.target.value}))}/></label>
     <label>Colour single-side (₹)<input type="number" min="0" step="0.01" value={rates.color_single_price} onChange={e=>setRates(v=>({...v,color_single_price:e.target.value}))}/></label>
@@ -546,6 +627,7 @@ function Admin(){
     <label>Colour double-side (₹)<input type="number" min="0" step="0.01" value={rates.color_double_price} onChange={e=>setRates(v=>({...v,color_double_price:e.target.value}))}/></label>
    </div>
    <div className="field"><label>Shop UPI ID</label><input value={rates.upi_id} onChange={e=>setRates(v=>({...v,upi_id:e.target.value}))} placeholder="yourshop@upi"/></div>
+   <div className="field"><label>Order alert voice</label><select value={selectedVoice} onChange={e=>setSelectedVoice(e.target.value)}><option value="">Auto (best Telugu / Indian English voice)</option>{voices.map(v=><option key={`${v.name}-${v.lang}`} value={v.name}>{v.name} ({v.lang})</option>)}</select></div>
    <button className="btn primary" disabled={savingSettings}>{savingSettings?'Saving…':'Save shop settings'}</button>
   </form>
 
@@ -576,6 +658,8 @@ function Admin(){
     </div>}
    </article>)}
   </div>}
+  <div style={{ height: '80px' }} />
+  <OwnerStickyAd />
  </main>;
 }
 
