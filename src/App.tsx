@@ -2,13 +2,358 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase, configured } from './supabase';
-import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2, Volume2 } from 'lucide-react';
+import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2, Volume2, MessageCircle, Download, Minimize2 } from 'lucide-react';
 import { OwnerStickyAd } from './OwnerStickyAd';
 
 type Shop = {id:string;name:string;slug:string;bw_price:number;color_price:number;bw_single_price:number;color_single_price:number;bw_double_price:number;color_double_price:number;upi_id:string|null};
 type Order = {id:string;order_number:string;customer_name:string;customer_phone:string|null;status:string;total:number;created_at:string;payment_method:string;payment_status:string;paid_at:string|null;items?:OrderItem[]};
 type OrderItem = {id:string;file_name:string;file_path:string;print_type:string;sides:string;pages:number;copies:number;unit_price:number;line_total:number};
 type Earning = { amount:number; paid_at:string };
+type Lang = 'en' | 'te' | 'hi';
+type OrderMode = 'print' | 'service';
+type ServiceKind = 'pan' | 'voter' | 'passport' | 'other';
+type CompressPreset = 'balanced' | 'compact' | 'small';
+
+const SERVICE_TAG_PREFIX = '[[SVC:';
+const SERVICE_TAG_SUFFIX = ']]';
+
+function encodeCustomerNameForRpc(rawName: string, mode: OrderMode, serviceKind: ServiceKind, serviceNote: string): string {
+  const cleanName = rawName.trim();
+  if (mode !== 'service') return cleanName;
+  const payload = JSON.stringify({
+    kind: serviceKind,
+    note: serviceNote.trim().slice(0, 120),
+    name: cleanName,
+  });
+  return `${SERVICE_TAG_PREFIX}${payload}${SERVICE_TAG_SUFFIX} ${cleanName}`.trim();
+}
+
+function parseCustomerDisplay(storedName: string): { isService: boolean; serviceLabel: string; serviceNote: string; displayName: string } {
+  if (!storedName.startsWith(SERVICE_TAG_PREFIX)) {
+    return { isService: false, serviceLabel: '', serviceNote: '', displayName: storedName };
+  }
+  const endIdx = storedName.indexOf(SERVICE_TAG_SUFFIX);
+  if (endIdx === -1) {
+    return { isService: true, serviceLabel: 'Service Doc', serviceNote: '', displayName: storedName };
+  }
+  const rawJson = storedName.slice(SERVICE_TAG_PREFIX.length, endIdx);
+  const trailingName = storedName.slice(endIdx + SERVICE_TAG_SUFFIX.length).trim();
+  try {
+    const parsed = JSON.parse(rawJson);
+    const kindMap: Record<string, string> = {
+      pan: 'PAN Card',
+      voter: 'Voter ID',
+      passport: 'Passport',
+      other: 'Application / Service',
+    };
+    return {
+      isService: true,
+      serviceLabel: kindMap[parsed.kind] || 'Application / Service',
+      serviceNote: typeof parsed.note === 'string' ? parsed.note : '',
+      displayName: (typeof parsed.name === 'string' && parsed.name.trim()) || trailingName || 'Customer',
+    };
+  } catch {
+    return { isService: true, serviceLabel: 'Application / Service', serviceNote: '', displayName: trailingName || storedName };
+  }
+}
+
+const CUSTOMER_COPY: Record<Lang, {
+  onlineOrder: string;
+  subtitle: string;
+  modePrint: string;
+  modeService: string;
+  serviceTypeLabel: string;
+  servicePan: string;
+  serviceVoter: string;
+  servicePassport: string;
+  serviceOther: string;
+  serviceNoteLabel: string;
+  serviceNotePlaceholder: string;
+  serviceUploadHint: string;
+  serviceSubmitBtn: string;
+  chooseFiles: string;
+  fileRules: string;
+  formatNote: string;
+  filePreview: string;
+  previewHint: string;
+  bwPreview: string;
+  colorPreview: string;
+  bwNote: string;
+  colorNote: string;
+  previous: string;
+  next: string;
+  pageCount: (n: number) => string;
+  duplexTitle: string;
+  duplexHint: string;
+  sheetLabel: (cur: number, total: number) => string;
+  prevSheet: string;
+  nextSheet: string;
+  frontPage: (n: number) => string;
+  backPage: (n: number) => string;
+  blankBackTitle: string;
+  blankBackDesc: string;
+  uploadedFiles: string;
+  uploadedHint: string;
+  filesCount: (n: number) => string;
+  bw: string;
+  color: string;
+  removeFile: string;
+  sidesQuestion: string;
+  singleSide: string;
+  singleSideDesc: string;
+  doubleSide: string;
+  doubleSideDesc: string;
+  chooseSideMsg: string;
+  copiesLabel: string;
+  estSheets: string;
+  estTotal: string;
+  paymentLabel: string;
+  upiOption: string;
+  upiDesc: string;
+  counterOption: string;
+  counterDesc: string;
+  upiNotConfigured: string;
+  yourName: string;
+  namePlaceholder: string;
+  phoneLabel: string;
+  phonePlaceholder: string;
+  footerNote: string;
+  submittingBtn: string;
+  submitBtn: string;
+  orderReceivedTitle: string;
+  orderNumberMsg: (orderNo: string, total: string) => string;
+  serviceReceivedMsg: (orderNo: string) => string;
+  upiInstruction: string;
+  payUpiBtn: string;
+  upiFallback: (upiId: string) => string;
+  copyUpiBtn: string;
+  counterInstruction: string;
+  sendWhatsappBtn: string;
+  anotherOrderBtn: string;
+}> = {
+  en: {
+    onlineOrder: 'SHOP COUNTER ORDER',
+    subtitle: 'Send print files or documents for services like PAN, Voter ID, or Passport.',
+    modePrint: 'Print order',
+    modeService: 'Service documents',
+    serviceTypeLabel: 'What service is this for?',
+    servicePan: 'PAN Card',
+    serviceVoter: 'Voter ID',
+    servicePassport: 'Passport',
+    serviceOther: 'Other service',
+    serviceNoteLabel: 'Service note (optional)',
+    serviceNotePlaceholder: 'e.g. Photo + sign scan, new PAN, address update',
+    serviceUploadHint: 'Upload ID photos, signatures, or PDFs so the shop can upload them directly on the portal.',
+    serviceSubmitBtn: 'Send service documents',
+    chooseFiles: 'Choose documents or photos',
+    fileRules: 'PDF, JPG, JPEG, PNG, WEBP · max 20 MB each · up to 30 files',
+    formatNote: 'Supported formats: PDF and images (JPG, PNG, WEBP). Save Word, Excel or PowerPoint files as PDF before uploading.',
+    filePreview: 'File preview',
+    previewHint: 'Use the slider or buttons to check each file.',
+    bwPreview: 'B&W preview',
+    colorPreview: 'Colour preview',
+    bwNote: 'Shown in grayscale preview. Shop counter can adjust print layout if needed.',
+    colorNote: 'Original colour appearance is shown.',
+    previous: 'Previous',
+    next: 'Next',
+    pageCount: (n) => `${n} page(s)`,
+    duplexTitle: 'Double-side sheet preview',
+    duplexHint: 'Check front and back pages for each sheet.',
+    sheetLabel: (cur, total) => `Sheet ${cur} / ${total}`,
+    prevSheet: 'Previous sheet',
+    nextSheet: 'Next sheet',
+    frontPage: (n) => `FRONT · PAGE ${n}`,
+    backPage: (n) => `BACK · PAGE ${n}`,
+    blankBackTitle: 'Blank back',
+    blankBackDesc: 'No second page on this sheet.',
+    uploadedFiles: 'Your uploaded files',
+    uploadedHint: 'Choose B&W or Colour for each file.',
+    filesCount: (n) => `${n} file(s)`,
+    bw: 'B&W',
+    color: 'Colour',
+    removeFile: 'Remove file',
+    sidesQuestion: 'Print on which sides?',
+    singleSide: 'Single-side',
+    singleSideDesc: 'One side per sheet',
+    doubleSide: 'Double-side',
+    doubleSideDesc: 'Front & back of sheet',
+    chooseSideMsg: 'Please choose single-side or double-side printing.',
+    copiesLabel: 'Number of copies',
+    estSheets: 'Estimated print sheets (before copies)',
+    estTotal: 'Estimated total',
+    paymentLabel: 'Payment method',
+    upiOption: 'Pay using UPI',
+    upiDesc: 'GPay, PhonePe, Paytm & more',
+    counterOption: 'Pay at counter',
+    counterDesc: 'Pay when collecting prints',
+    upiNotConfigured: 'UPI is not set up for this shop yet. Please choose Pay at counter.',
+    yourName: 'Your name',
+    namePlaceholder: 'Enter your name',
+    phoneLabel: 'Phone number (optional)',
+    phonePlaceholder: 'For order updates',
+    footerNote: 'Files are sent directly to the shop counter. Layout adjustments can also be handled by the shop.',
+    submittingBtn: 'Preparing and sending…',
+    submitBtn: 'Send print order',
+    orderReceivedTitle: 'Received by shop!',
+    orderNumberMsg: (orderNo, total) => `Order number: ${orderNo} · Estimated total: ${total}`,
+    serviceReceivedMsg: (orderNo) => `Reference number: ${orderNo} · Documents sent for service processing.`,
+    upiInstruction: 'Pay via UPI app, then show your payment confirmation to the shop.',
+    payUpiBtn: 'Pay using UPI',
+    upiFallback: (upiId) => `If UPI app does not open, scan the QR or copy UPI ID: ${upiId}`,
+    copyUpiBtn: 'Copy UPI ID',
+    counterInstruction: 'Pay at the counter when you collect or complete your service.',
+    sendWhatsappBtn: 'Send details via WhatsApp',
+    anotherOrderBtn: 'Send another',
+  },
+  te: {
+    onlineOrder: 'షాప్ కౌంటర్ ఆర్డర్',
+    subtitle: 'ప్రింట్ ఫైళ్లు లేదా PAN, ఓటర్ ID, పాస్‌పోర్ట్ వంటి సేవల డాక్యుమెంట్లు పంపండి.',
+    modePrint: 'ప్రింట్ ఆర్డర్',
+    modeService: 'సర్వీస్ డాక్యుమెంట్లు',
+    serviceTypeLabel: 'ఏ సేవ కోసం డాక్యుమెంట్లు?',
+    servicePan: 'PAN కార్డ్',
+    serviceVoter: 'ఓటర్ ID',
+    servicePassport: 'పాస్‌పోర్ట్',
+    serviceOther: 'ఇతర సేవ',
+    serviceNoteLabel: 'వివరణ / నోట్ (ఐచ్ఛికం)',
+    serviceNotePlaceholder: 'ఉదా: ఫోటో + సంతకం, కొత్త PAN, అడ్రస్ మార్పు',
+    serviceUploadHint: 'వెబ్‌సైట్‌లో అప్‌లోడ్ చేయడానికి షాప్ వారికి అవసరమైన ఫోటోలు లేదా PDF ఫైళ్లు ఎంచుకోండి.',
+    serviceSubmitBtn: 'సర్వీస్ డాక్యుమెంట్లు పంపండి',
+    chooseFiles: 'డాక్యుమెంట్లు లేదా ఫోటోలు ఎంచుకోండి',
+    fileRules: 'PDF, JPG, JPEG, PNG, WEBP · ఒక్కో ఫైల్ గరిష్టంగా 20 MB · గరిష్టంగా 30 ఫైళ్లు',
+    formatNote: 'సపోర్ట్ చేసే ఫార్మాట్లు: PDF మరియు ఫోటోలు (JPG, PNG, WEBP). Word, Excel లేదా PowerPoint ఫైళ్లను ముందుగా PDF గా సేవ్ చేసి అప్‌లోడ్ చేయండి.',
+    filePreview: 'ఫైల్ ప్రివ్యూ',
+    previewHint: 'ప్రతి ఫైల్‌ను చూడటానికి స్లైడర్ లేదా బటన్లు ఉపయోగించండి.',
+    bwPreview: 'B&W ప్రివ్యూ',
+    colorPreview: 'కలర్ ప్రివ్యూ',
+    bwNote: 'గ్రేస్కేల్ ప్రివ్యూ చూపిస్తుంది. అవసరమైతే షాప్ వద్ద లేఅవుట్ సర్దుబాటు చేయవచ్చు.',
+    colorNote: 'అసలు రంగులు అలాగే కనిపిస్తాయి.',
+    previous: 'మునుపటిది',
+    next: 'తదుపరిది',
+    pageCount: (n) => `${n} పేజీ(లు)`,
+    duplexTitle: 'డబుల్ సైడ్ షీట్ ప్రివ్యూ',
+    duplexHint: 'ప్రతి షీట్ ముందు, వెనుక పేజీలను చూడండి.',
+    sheetLabel: (cur, total) => `షీట్ ${cur} / ${total}`,
+    prevSheet: 'మునుపటి షీట్',
+    nextSheet: 'తదుపరి షీట్',
+    frontPage: (n) => `ముందు · పేజీ ${n}`,
+    backPage: (n) => `వెనుక · పేజీ ${n}`,
+    blankBackTitle: 'ఖాళీ వెనుక పేజీ',
+    blankBackDesc: 'ఈ షీట్ వెనుక రెండో పేజీ లేదు.',
+    uploadedFiles: 'మీరు అప్‌లోడ్ చేసిన ఫైళ్లు',
+    uploadedHint: 'ప్రతి ఫైల్‌కు B&W లేదా కలర్ ఎంచుకోండి.',
+    filesCount: (n) => `${n} ఫైళ్లు`,
+    bw: 'B&W',
+    color: 'కలర్',
+    removeFile: 'ఫైల్ తీసివేయండి',
+    sidesQuestion: 'ఏ వైపు ప్రింట్ చేయాలి?',
+    singleSide: 'సింగిల్ సైడ్',
+    singleSideDesc: 'షీట్‌కు ఒక వైపు మాత్రమే',
+    doubleSide: 'డబుల్ సైడ్',
+    doubleSideDesc: 'షీట్ ముందు & వెనుక',
+    chooseSideMsg: 'దయచేసి సింగిల్ సైడ్ లేదా డబుల్ సైడ్ ఎంచుకోండి.',
+    copiesLabel: 'కాపీల సంఖ్య',
+    estSheets: 'అంచనా ప్రింట్ షీట్లు (కాపీలకు ముందు)',
+    estTotal: 'అంచనా మొత్తం',
+    paymentLabel: 'చెల్లింపు విధానం',
+    upiOption: 'UPI ద్వారా చెల్లించండి',
+    upiDesc: 'GPay, PhonePe, Paytm మొదలైనవి',
+    counterOption: 'కౌంటర్ వద్ద చెల్లించండి',
+    counterDesc: 'ప్రింట్లు తీసుకునేటప్పుడు చెల్లించండి',
+    upiNotConfigured: 'ఈ షాప్‌కు ఇంకా UPI సెట్ చేయలేదు. దయచేసి కౌంటర్ వద్ద చెల్లింపు ఎంచుకోండి.',
+    yourName: 'మీ పేరు',
+    namePlaceholder: 'మీ పేరు రాయండి',
+    phoneLabel: 'ఫోన్ నంబర్ (ఐచ్ఛికం)',
+    phonePlaceholder: 'ఆర్డర్ అప్‌డేట్ కోసం',
+    footerNote: 'ఫైళ్లు నేరుగా షాప్ కౌంటర్‌కు వెళ్తాయి. లేఅవుట్ మార్పులు షాప్ వద్ద చేయవచ్చు.',
+    submittingBtn: 'సిద్ధం చేసి పంపుతోంది…',
+    submitBtn: 'ప్రింట్ ఆర్డర్ పంపండి',
+    orderReceivedTitle: 'షాప్‌కు అందింది!',
+    orderNumberMsg: (orderNo, total) => `ఆర్డర్ నంబర్: ${orderNo} · అంచనా మొత్తం: ${total}`,
+    serviceReceivedMsg: (orderNo) => `రిఫరెన్స్ నంబర్: ${orderNo} · సర్వీస్ డాక్యుమెంట్లు పంపబడ్డాయి.`,
+    upiInstruction: 'UPI యాప్‌లో చెల్లించిన తర్వాత పేమెంట్ స్క్రీన్ షాప్ వారికి చూపించండి.',
+    payUpiBtn: 'UPI ద్వారా చెల్లించండి',
+    upiFallback: (upiId) => `UPI యాప్ ఓపెన్ కాకపోతే QR స్కాన్ చేయండి లేదా UPI ID కాపీ చేయండి: ${upiId}`,
+    copyUpiBtn: 'UPI ID కాపీ చేయండి',
+    counterInstruction: 'పని పూర్తయినప్పుడు లేదా ప్రింట్లు తీసుకునేటప్పుడు కౌంటర్ వద్ద చెల్లించండి.',
+    sendWhatsappBtn: 'WhatsApp ద్వారా వివరాలు పంపండి',
+    anotherOrderBtn: 'మరోటి పంపండి',
+  },
+  hi: {
+    onlineOrder: 'शॉप काउंटर ऑर्डर',
+    subtitle: 'प्रिंट फ़ाइलें या PAN, वोटर ID, पासपोर्ट जैसी सेवाओं के दस्तावेज़ भेजें।',
+    modePrint: 'प्रिंट ऑर्डर',
+    modeService: 'सर्विस दस्तावेज़',
+    serviceTypeLabel: 'किस सेवा के लिए दस्तावेज़ हैं?',
+    servicePan: 'PAN कार्ड',
+    serviceVoter: 'वोटर ID',
+    servicePassport: 'पासपोर्ट',
+    serviceOther: 'अन्य सेवा',
+    serviceNoteLabel: 'नोट (वैकल्पिक)',
+    serviceNotePlaceholder: 'जैसे: फोटो + साइन स्कैन, नया PAN, पता बदलना',
+    serviceUploadHint: 'पोर्टल पर अपलोड करने के लिए ज़रूरी फ़ोटो या PDF फ़ाइलें चुनें।',
+    serviceSubmitBtn: 'सर्विस दस्तावेज़ भेजें',
+    chooseFiles: 'दस्तावेज़ या फ़ोटो चुनें',
+    fileRules: 'PDF, JPG, JPEG, PNG, WEBP · प्रति फ़ाइल अधिकतम 20 MB · अधिकतम 30 फ़ाइलें',
+    formatNote: 'समर्थित फ़ॉर्मेट: PDF और इमेज (JPG, PNG, WEBP)। Word, Excel या PowerPoint फ़ाइलों को पहले PDF में सेव करके अपलोड करें।',
+    filePreview: 'फ़ाइल प्रीव्यू',
+    previewHint: 'हर फ़ाइल देखने के लिए स्लाइडर या बटन का उपयोग करें।',
+    bwPreview: 'B&W प्रीव्यू',
+    colorPreview: 'कलर प्रीव्यू',
+    bwNote: 'ग्रेस्केल प्रीव्यू दिख रहा है। ज़रूरत होने पर शॉप काउंटर पर लेआउट बदला जा सकता है।',
+    colorNote: 'मूल रंग वैसा ही दिखेगा।',
+    previous: 'पिछला',
+    next: 'अगला',
+    pageCount: (n) => `${n} पेज`,
+    duplexTitle: 'डबल-साइड शीट प्रीव्यू',
+    duplexHint: 'हर शीट के आगे और पीछे के पेज देखें।',
+    sheetLabel: (cur, total) => `शीट ${cur} / ${total}`,
+    prevSheet: 'पिछली शीट',
+    nextSheet: 'अगली शीट',
+    frontPage: (n) => `आगे · पेज ${n}`,
+    backPage: (n) => `पीछे · पेज ${n}`,
+    blankBackTitle: 'पीछे का पेज खाली',
+    blankBackDesc: 'इस शीट के पीछे दूसरा पेज नहीं है।',
+    uploadedFiles: 'आपकी अपलोड की गई फ़ाइलें',
+    uploadedHint: 'हर फ़ाइल के लिए B&W या कलर चुनें।',
+    filesCount: (n) => `${n} फ़ाइल`,
+    bw: 'B&W',
+    color: 'कलर',
+    removeFile: 'फ़ाइल हटाएं',
+    sidesQuestion: 'किस तरफ़ प्रिंट करना है?',
+    singleSide: 'सिंगल-साइड',
+    singleSideDesc: 'शीट के एक तरफ़',
+    doubleSide: 'डबल-साइड',
+    doubleSideDesc: 'शीट के आगे और पीछे',
+    chooseSideMsg: 'कृपया सिंगल-साइड या डबल-साइड प्रिंट चुनें।',
+    copiesLabel: 'कॉपी की संख्या',
+    estSheets: 'अनुमानित प्रिंट शीट (कॉपी से पहले)',
+    estTotal: 'अनुमानित कुल राशि',
+    paymentLabel: 'भुगतान का तरीका',
+    upiOption: 'UPI से भुगतान करें',
+    upiDesc: 'GPay, PhonePe, Paytm आदि',
+    counterOption: 'काउंटर पर भुगतान करें',
+    counterDesc: 'प्रिंट लेते समय भुगतान करें',
+    upiNotConfigured: 'इस शॉप के लिए अभी UPI सेट नहीं है। कृपया काउंटर पर भुगतान चुनें।',
+    yourName: 'आपका नाम',
+    namePlaceholder: 'अपना नाम लिखें',
+    phoneLabel: 'फ़ोन नंबर (वैकल्पिक)',
+    phonePlaceholder: 'ऑर्डर अपडेट के लिए',
+    footerNote: 'फ़ाइलें सीधे शॉप काउंटर पर भेजी जाती हैं। लेआउट बदलाव शॉप पर किए जा सकते हैं।',
+    submittingBtn: 'तैयार और भेजा जा रहा है…',
+    submitBtn: 'प्रिंट ऑर्डर भेजें',
+    orderReceivedTitle: 'शॉप को मिल गया!',
+    orderNumberMsg: (orderNo, total) => `ऑर्डर नंबर: ${orderNo} · अनुमानित कुल: ${total}`,
+    serviceReceivedMsg: (orderNo) => `रेफ़रेंस नंबर: ${orderNo} · सर्विस दस्तावेज़ भेज दिए गए हैं।`,
+    upiInstruction: 'UPI ऐप से भुगतान करें और सफल भुगतान स्क्रीन शॉप मालिक को दिखाएं।',
+    payUpiBtn: 'UPI से भुगतान करें',
+    upiFallback: (upiId) => `यदि UPI ऐप न खुले तो QR स्कैन करें या UPI ID कॉपी करें: ${upiId}`,
+    copyUpiBtn: 'UPI ID कॉपी करें',
+    counterInstruction: 'काउंटर पर भुगतान करें।',
+    sendWhatsappBtn: 'WhatsApp पर विवरण भेजें',
+    anotherOrderBtn: 'दूसरा भेजें',
+  },
+};
 
 const money=(n:number)=>`₹${Number(n).toFixed(2).replace(/\.00$/,'')}`;
 
@@ -23,6 +368,14 @@ const makeUploadId=()=>{
   }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,ch=>{const r=Math.random()*16|0;return (ch==='x'?r:(r&3|8)).toString(16);});
 };
+
+function formatWhatsAppPhone(raw?: string|null): string {
+  if(!raw) return '';
+  const digits = raw.replace(/\D/g, '');
+  if(!digits) return '';
+  if(digits.length === 10) return `91${digits}`;
+  return digits;
+}
 
 function playUrgentChime() {
   try {
@@ -96,12 +449,9 @@ function Header(){
 function Home(){return <main className="hero"><div className="eyebrow">PRINTING, WITHOUT THE QUEUE</div><h1>Your documents.<br/><span>Ready to print.</span></h1><p>Scan your local Xerox shop's QR code, upload your files and send your print order in minutes.</p><div className="heroactions"><Link className="btn primary" to="/admin">Set up a shop <Plus size={17}/></Link><a className="btn secondary" href="#how">How it works</a></div><div className="steps" id="how"><div><QrCode/><b>Scan QR</b><small>Open your shop page</small></div><div><Upload/><b>Upload files</b><small>Choose print settings</small></div><div><Printer/><b>Collect prints</b><small>Shop prepares your order</small></div></div></main>}
 
 type CustomerFile = { id: string; file: File; printType: 'bw' | 'color'; pages: number };
-type LayoutGroup = { id: string; fileIds: string[]; columns: number; rows: number; orientation: 'portrait' | 'landscape'; margin: number; gap: number };
 
 const A4_PORTRAIT: [number, number] = [595.28, 841.89];
 
-// Safely convert PDF bytes to a Blob using a standalone ArrayBuffer.
-// This avoids TypeScript's BlobPart / ArrayBufferLike incompatibility.
 function pdfBytesToBlob(bytes: Uint8Array): Blob {
   const buffer = new ArrayBuffer(bytes.byteLength);
   new Uint8Array(buffer).set(bytes);
@@ -111,17 +461,44 @@ function pdfBytesToBlob(bytes: Uint8Array): Blob {
 const isPdf = (f: File) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
 const isImage = (f: File) => ['image/jpeg','image/png','image/webp'].includes(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
 
-async function imageAsJpeg(file: File, grayscale=false): Promise<Uint8Array> {
+async function imageAsJpeg(file: File, grayscale=false, quality=0.94, maxDimension?: number): Promise<Uint8Array> {
   const bitmap = await createImageBitmap(file);
+  let targetW = bitmap.width;
+  let targetH = bitmap.height;
+  if (maxDimension && Math.max(targetW, targetH) > maxDimension) {
+    const scale = maxDimension / Math.max(targetW, targetH);
+    targetW = Math.max(1, Math.round(targetW * scale));
+    targetH = Math.max(1, Math.round(targetH * scale));
+  }
   const canvas = document.createElement('canvas');
-  canvas.width = bitmap.width; canvas.height = bitmap.height;
+  canvas.width = targetW;
+  canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Your browser could not prepare this image.');
-  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0); bitmap.close();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+  bitmap.close();
   if(grayscale){const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);for(let i=0;i<pixels.data.length;i+=4){const y=0.2126*pixels.data[i]+0.7152*pixels.data[i+1]+0.0722*pixels.data[i+2];pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=y;}ctx.putImageData(pixels,0,0);}
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Could not convert image.')), 'image/jpeg', 0.94));
+  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Could not convert image.')), 'image/jpeg', quality));
   return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function compressImageBlob(file: File, preset: CompressPreset): Promise<{ blob: Blob; fileName: string }> {
+  const presetMap: Record<CompressPreset, { quality: number; maxDim?: number; suffix: string }> = {
+    balanced: { quality: 0.78, maxDim: 1800, suffix: '-compressed' },
+    compact: { quality: 0.58, maxDim: 1400, suffix: '-compact' },
+    small: { quality: 0.42, maxDim: 1080, suffix: '-small' },
+  };
+  const cfg = presetMap[preset];
+  const bytes = await imageAsJpeg(file, false, cfg.quality, cfg.maxDim);
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  const base = file.name.replace(/\.[^.]+$/, '');
+  return {
+    blob: new Blob([buffer], { type: 'image/jpeg' }),
+    fileName: `${base}${cfg.suffix}.jpg`,
+  };
 }
 
 async function getPageCount(file: File): Promise<number> {
@@ -143,296 +520,239 @@ async function imageToA4Pdf(file: File, orientation: 'portrait' | 'landscape' = 
   return pdf.save();
 }
 
-async function makeGridPdf(files: CustomerFile[], columns: number, rows: number, orientation: 'portrait'|'landscape', margin=24, gap=10): Promise<Uint8Array> {
-  const { PDFDocument } = await import('pdf-lib');
-  const [pw, ph] = orientation === 'portrait' ? A4_PORTRAIT : [A4_PORTRAIT[1], A4_PORTRAIT[0]];
-  const pdf = await PDFDocument.create();
-  const page = pdf.addPage([pw, ph]);
-  const cellW = (pw - margin*2 - gap*(columns-1))/columns;
-  const cellH = (ph - margin*2 - gap*(rows-1))/rows;
-  for (let i=0; i<files.length; i++) {
-    const f = files[i].file;
-    if (isPdf(f)) {
-      const source = await PDFDocument.load(await f.arrayBuffer(), { ignoreEncryption:false });
-      if (source.getPageCount() !== 1) throw new Error(`“${f.name}” has ${source.getPageCount()} pages. Multi-page PDFs must stay as individual prints; only single-page PDFs can be placed in a grid.`);
-      const [embedded] = await pdf.embedPdf(await f.arrayBuffer());
-      const col = i % columns, row = Math.floor(i/columns);
-      const x = margin + col*(cellW+gap), y = ph-margin-(row+1)*cellH-row*gap;
-      const scale = Math.min(cellW/embedded.width, cellH/embedded.height);
-      const w=embedded.width*scale, h=embedded.height*scale;
-      page.drawPage(embedded,{x:x+(cellW-w)/2,y:y+(cellH-h)/2,width:w,height:h});
-    } else {
-      const jpg = await pdf.embedJpg(await imageAsJpeg(f,files[i].printType==='bw'));
-      const col = i % columns, row = Math.floor(i/columns);
-      const x = margin + col*(cellW+gap), y = ph-margin-(row+1)*cellH-row*gap;
-      const scale = Math.min(cellW/jpg.width, cellH/jpg.height);
-      const w=jpg.width*scale, h=jpg.height*scale;
-      page.drawImage(jpg,{x:x+(cellW-w)/2,y:y+(cellH-h)/2,width:w,height:h});
-    }
-  }
-  return pdf.save();
-}
-
 function ShopPage(){
  const {slug=''}=useParams();
+ const [lang,setLang]=useState<Lang>(()=>{
+  const saved=localStorage.getItem('printqr-lang');
+  return saved==='te'||saved==='hi'||saved==='en'?saved:'en';
+ });
+ const t=CUSTOMER_COPY[lang];
+ const [mode,setMode]=useState<OrderMode>('print');
+ const [serviceKind,setServiceKind]=useState<ServiceKind>('pan');
+ const [serviceNote,setServiceNote]=useState('');
  const [shop,setShop]=useState<Shop|null>(null);
  const [entries,setEntries]=useState<CustomerFile[]>([]);
- const [groups,setGroups]=useState<LayoutGroup[]>([]);
- const [selectedIds,setSelectedIds]=useState<string[]>([]);
  const [previewIndex,setPreviewIndex]=useState(0);
  const [duplexSheet,setDuplexSheet]=useState(0);
- const [customCols,setCustomCols]=useState(2);
- const [customRows,setCustomRows]=useState(2);
- const [orientation,setOrientation]=useState<'portrait'|'landscape'>('portrait');
-
- // Required state for custom A4 grid margins and spacing.
- const [gridMargin,setGridMargin]=useState(24);
- const [gridGap,setGridGap]=useState(10);
-
  const [copiesText,setCopiesText]=useState('1');
  const copies=Math.max(1,Math.min(100,Number(copiesText)||1));
  const [name,setName]=useState(''); const [phone,setPhone]=useState('');
  const [busy,setBusy]=useState(false); const [message,setMessage]=useState(''); const [orderNo,setOrderNo]=useState('');
  const [placedTotal,setPlacedTotal]=useState(0);
+ const [placedIsService,setPlacedIsService]=useState(false);
  const [paymentUri,setPaymentUri]=useState('');
  const [sides,setSides]=useState<'single'|'double'|''>('');
  const [paymentMethod,setPaymentMethod]=useState<'upi'|'counter'>('counter');
  const [previewUrl,setPreviewUrl]=useState('');
- const [layoutPreviewUrl,setLayoutPreviewUrl]=useState('');
- const [layoutPreviewTitle,setLayoutPreviewTitle]=useState('');
 
+ useEffect(()=>{localStorage.setItem('printqr-lang',lang);},[lang]);
  useEffect(()=>{if(!configured)return;supabase.from('shops').select('id,name,slug,bw_price,color_price,bw_single_price,color_single_price,bw_double_price,color_double_price,upi_id').eq('slug',slug).eq('active',true).single().then(({data})=>setShop(data as Shop|null));},[slug]);
  useEffect(()=>{const current=entries[previewIndex]; if(!current){setPreviewUrl('');return;} const url=URL.createObjectURL(current.file);setPreviewUrl(url);return()=>URL.revokeObjectURL(url);},[entries,previewIndex]);
  useEffect(()=>{if(previewIndex>=entries.length)setPreviewIndex(Math.max(0,entries.length-1));},[entries.length,previewIndex]);
  useEffect(()=>{setDuplexSheet(0);},[previewIndex]);
 
- const groupedIds=useMemo(()=>new Set(groups.flatMap(g=>g.fileIds)),[groups]);
- const ungrouped=entries.filter(e=>!groupedIds.has(e.id));
  const sheetCount=(pages:number)=>sides==='double'?Math.ceil(pages/2):pages;
- const printSheets=ungrouped.reduce((n,e)=>n+sheetCount(e.pages),0)+groups.length;
+ const printSheets=useMemo(()=>entries.reduce((n,e)=>n+sheetCount(e.pages),0),[entries,sides]);
  const rate=(kind:'bw'|'color',side:'single'|'double')=>{if(!shop)return kind==='bw'?3:5;return kind==='bw'?(side==='double'?shop.bw_double_price:shop.bw_single_price):(side==='double'?shop.color_double_price:shop.color_single_price);};
- const estimate=groups.reduce((sum,g)=>{const members=entries.filter(e=>g.fileIds.includes(e.id));const kind=members.some(e=>e.printType==='color')?'color':'bw';return sum+rate(kind,'single')*copies;},0)+ungrouped.reduce((sum,e)=>sum+rate(e.printType,sides==='double'?'double':'single')*sheetCount(e.pages)*copies,0);
+ const estimate=useMemo(()=>mode==='service'?0:entries.reduce((sum,e)=>sum+rate(e.printType,sides==='double'?'double':'single')*sheetCount(e.pages)*copies,0),[mode,entries,sides,copies,shop]);
 
  function handleFiles(list: FileList|null){
   if(!list)return;
   const incoming=Array.from(list);
   const invalid=incoming.filter(f=>!isPdf(f)&&!isImage(f));
-  if(invalid.length){setMessage(`Unsupported file: ${invalid.map(f=>f.name).join(', ')}. Free-first support: PDF, JPG, JPEG, PNG and WEBP. Convert Word, Excel or PowerPoint files to PDF before uploading.`);return;}
+  if(invalid.length){setMessage(`Unsupported file: ${invalid.map(f=>f.name).join(', ')}. Supported formats: PDF, JPG, JPEG, PNG, WEBP.`);return;}
   if(incoming.some(f=>f.size>20*1024*1024)){setMessage('Each file must be 20 MB or smaller.');return;}
-  if(entries.length+incoming.length>30){setMessage('You can upload up to 30 files per order.');return;}
+  if(entries.length+incoming.length>30){setMessage('You can upload up to 30 files per submission.');return;}
   setMessage('');
-  Promise.all(incoming.map(async(file,i)=>({id:makeUploadId()+i,file,printType:'bw' as const,pages:await getPageCount(file)}))).then(add=>setEntries(old=>[...old,...add])).catch(err=>setMessage(err.message||'Could not read one of the files.'));
- }
-
- function toggleSelected(id:string){setSelectedIds(old=>old.includes(id)?old.filter(x=>x!==id):[...old,id]);}
-
- function createGroup(cols:number,rows:number,layoutOrientation=orientation){
-  const picked=entries.filter(e=>selectedIds.includes(e.id)&&!groupedIds.has(e.id));
-  if(picked.length<2){setMessage('Select at least two ungrouped files to combine on one A4 sheet.');return;}
-  if(picked.length>cols*rows){setMessage(`This grid has ${cols*rows} spaces. Choose a larger grid for ${picked.length} files.`);return;}
-  setGroups(old=>[...old,{id:makeUploadId(),fileIds:picked.map(e=>e.id),columns:cols,rows,orientation:layoutOrientation,margin:gridMargin,gap:gridGap}]);
-  setSelectedIds([]);
-  setMessage('Files combined into one A4 sheet.');
- }
-
- function removeGroup(id:string){setGroups(old=>old.filter(g=>g.id!==id));}
-
- function moveGroupFile(groupId:string,index:number,direction:number){
-  setGroups(old=>old.map(g=>{
-   if(g.id!==groupId)return g;
-   const next=[...g.fileIds];
-   const target=index+direction;
-   if(target<0||target>=next.length)return g;
-   [next[index],next[target]]=[next[target],next[index]];
-   return {...g,fileIds:next};
-  }));
- }
-
- async function previewGroup(group:LayoutGroup){
-  try{
-   setMessage('Preparing A4 preview…');
-   const members=entries.filter(e=>group.fileIds.includes(e.id));
-   const bytes=await makeGridPdf(members,group.columns,group.rows,group.orientation,group.margin,group.gap);
-   const url=URL.createObjectURL(pdfBytesToBlob(bytes));
-   if(layoutPreviewUrl)URL.revokeObjectURL(layoutPreviewUrl);
-   setLayoutPreviewUrl(url);
-   setLayoutPreviewTitle(`A4 sheet preview · ${members.length} files`);
-   setMessage('');
-  }catch(err:any){setMessage(err.message||'Could not create the A4 preview.');}
+  Promise.all(incoming.map(async(file,i)=>({id:makeUploadId()+i,file,printType:'color' as const,pages:await getPageCount(file)}))).then(add=>setEntries(old=>[...old,...add])).catch(err=>setMessage(err.message||'Could not read one of the files.'));
  }
 
  async function submit(e:React.FormEvent){
   e.preventDefault();
   setMessage('');
   if(!configured){setMessage('Shop ordering is not connected yet.');return;}
-  if(!shop||!entries.length||!name.trim()){setMessage('Please add your name and at least one file.');return;}
-  if(!sides){setMessage('Please choose single-side or double-side printing.');return;}
-  if(paymentMethod==='upi'&&!shop.upi_id){setMessage('This shop has not added its UPI ID yet. Please choose pay at the counter.');return;}
+  if(!shop||!entries.length||!name.trim()){setMessage('Please enter your name and select at least one file.');return;}
+  if(mode==='print'){
+   if(!sides){setMessage(t.chooseSideMsg);return;}
+   if(paymentMethod==='upi'&&!shop.upi_id){setMessage(t.upiNotConfigured);return;}
+  }
   if(entries.some(f=>f.file.size>20*1024*1024)){setMessage('Each file must be 20 MB or smaller.');return;}
   setBusy(true);
   try{
    const rows:any[]=[];
    let total=0;
 
-   for(const group of groups){
-    const members=entries.filter(e=>group.fileIds.includes(e.id));
-    const bytes=await makeGridPdf(members,group.columns,group.rows,group.orientation,group.margin,group.gap);
-    const blob=pdfBytesToBlob(bytes);
-    const fileName=`A4-grid-${members.length}-files.pdf`;
-    const path=`${shop.id}/${makeUploadId()}-${fileName}`;
-    const {error:upErr}=await supabase.storage.from('print-files').upload(path,blob,{upsert:false,contentType:'application/pdf'});
-    if(upErr)throw upErr;
-    const printType=members.some(e=>e.printType==='color')?'color':'bw';
-    const unit=rate(printType,'single');
-    const line=unit*copies;
-    total+=line;
-    rows.push({file_name:fileName,file_path:path,print_type:printType,sides:'single',pages:1,copies,unit_price:unit,line_total:line});
+   if(mode==='service'){
+    for(const item of entries){
+     const safe=item.file.name.replace(/[^a-zA-Z0-9._-]/g,'_');
+     const path=`${shop.id}/${makeUploadId()}-${safe}`;
+     const contentType=item.file.type||(isPdf(item.file)?'application/pdf':'image/jpeg');
+     const {error:upErr}=await supabase.storage.from('print-files').upload(path,item.file,{upsert:false,contentType});
+     if(upErr)throw upErr;
+     rows.push({file_name:item.file.name,file_path:path,print_type:'color',sides:'single',pages:item.pages,copies:1,unit_price:0,line_total:0});
+    }
+   }else{
+    for(const item of entries){
+     const bytes=isPdf(item.file)?new Uint8Array(await item.file.arrayBuffer()):await imageToA4Pdf(item.file,'portrait',item.printType==='bw');
+     const blob=pdfBytesToBlob(bytes);
+     const safe=item.file.name.replace(/[^a-zA-Z0-9._-]/g,'_');
+     const outputName=isPdf(item.file)?item.file.name:`${safe}.pdf`;
+     const path=`${shop.id}/${makeUploadId()}-${safe}.pdf`;
+     const {error:upErr}=await supabase.storage.from('print-files').upload(path,blob,{upsert:false,contentType:'application/pdf'});
+     if(upErr)throw upErr;
+     const unit=rate(item.printType,sides||'single');
+     const sheets=sheetCount(item.pages);
+     const line=unit*sheets*copies;
+     total+=line;
+     rows.push({file_name:outputName,file_path:path,print_type:item.printType,sides:sides||'single',pages:item.pages,copies,unit_price:unit,line_total:line});
+    }
    }
 
-   for(const item of ungrouped){
-    const bytes=isPdf(item.file)?new Uint8Array(await item.file.arrayBuffer()):await imageToA4Pdf(item.file,'portrait',item.printType==='bw');
-    const blob=pdfBytesToBlob(bytes);
-    const safe=item.file.name.replace(/[^a-zA-Z0-9._-]/g,'_');
-    const outputName=isPdf(item.file)?item.file.name:`${safe}.pdf`;
-    const path=`${shop.id}/${makeUploadId()}-${safe}.pdf`;
-    const {error:upErr}=await supabase.storage.from('print-files').upload(path,blob,{upsert:false,contentType:'application/pdf'});
-    if(upErr)throw upErr;
-    const unit=rate(item.printType,sides);
-    const sheets=sheetCount(item.pages);
-    const line=unit*sheets*copies;
-    total+=line;
-    rows.push({file_name:outputName,file_path:path,print_type:item.printType,sides,pages:item.pages,copies,unit_price:unit,line_total:line});
-   }
-
-   if(rows.length>30)throw new Error('This order creates more than 30 print items. Please combine some files into A4 grids.');
+   if(rows.length>30)throw new Error('Too many files in a single submission.');
    const orderNumber=`PQ-${Date.now().toString().slice(-7)}`;
-   const {data:orderId,error}=await supabase.rpc('submit_customer_order',{p_shop_id:shop.id,p_order_number:orderNumber,p_customer_name:name.trim(),p_customer_phone:phone.trim()||null,p_payment_method:paymentMethod,p_items:rows});
+   const encodedName=encodeCustomerNameForRpc(name,mode,serviceKind,serviceNote);
+   const effectivePayment=mode==='service'?'counter':paymentMethod;
+   const {data:orderId,error}=await supabase.rpc('submit_customer_order',{p_shop_id:shop.id,p_order_number:orderNumber,p_customer_name:encodedName,p_customer_phone:phone.trim()||null,p_payment_method:effectivePayment,p_items:rows});
    if(error)throw error;
    if(!orderId)throw new Error('The shop did not return an order confirmation. Please contact the shop before submitting again.');
    setOrderNo(orderNumber);
    setPlacedTotal(total);
-   if(paymentMethod==='upi'&&shop.upi_id){
+   setPlacedIsService(mode==='service');
+   if(mode==='print'&&paymentMethod==='upi'&&shop.upi_id){
     const uri=`upi://pay?pa=${encodeURIComponent(shop.upi_id)}&pn=${encodeURIComponent(shop.name)}&am=${total.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`PrintQR ${orderNumber}`)}`;
     setPaymentUri(uri);
    }else setPaymentUri('');
    setEntries([]);
-   setGroups([]);
-   setMessage('Your order has been sent to the shop.');
-  }catch(err:any){setMessage(err.message||'Could not submit order. Please try again.');}
+   setServiceNote('');
+  }catch(err:any){setMessage(err.message||'Could not submit. Please try again.');}
   finally{setBusy(false);}
+ }
+
+ function shareOrderViaWhatsApp(){
+  const summary = placedIsService
+    ? `PrintQR Service Docs (${shop?.name||'Shop'})\nRef No: ${orderNo}\nCustomer: ${name.trim()||'Customer'}\nService: ${serviceKind.toUpperCase()}${serviceNote.trim()?` (${serviceNote.trim()})`:''}`
+    : `PrintQR Order (${shop?.name||'Shop'})\nOrder No: ${orderNo}\nCustomer: ${name.trim()||'Customer'}\nEstimated Total: ${money(placedTotal)}\nPayment: ${paymentMethod==='upi'?'UPI':'Pay at counter'}`;
+  const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(summary)}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
  }
 
  if(!configured)return <main className="narrow"><SetupNotice/></main>;
  if(!shop)return <main className="narrow"><div className="panel"><h2>Shop not found</h2><p>This QR link may be incorrect or the shop is not active.</p></div></main>;
 
  return <main className="narrow wide-customer">
-  <div className="shophead"><div className="shopbadge"><Store/></div><div><div className="eyebrow">ONLINE PRINT ORDER</div><h1>{shop.name}</h1><p>Upload files, arrange your A4 sheets and preview before ordering.</p></div></div>
+  <div className="shophead">
+   <div className="shopbadge"><Store/></div>
+   <div style={{flex:1}}>
+    <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexWrap:'wrap'}}>
+     <div className="eyebrow">{t.onlineOrder}</div>
+     <div style={{display:'flex',gap:'6px'}}>
+      <button type="button" className={`btn smallbtn ${lang==='en'?'primary':'secondary'}`} onClick={()=>setLang('en')}>English</button>
+      <button type="button" className={`btn smallbtn ${lang==='te'?'primary':'secondary'}`} onClick={()=>setLang('te')}>తెలుగు</button>
+      <button type="button" className={`btn smallbtn ${lang==='hi'?'primary':'secondary'}`} onClick={()=>setLang('hi')}>हिंदी</button>
+     </div>
+    </div>
+    <h1>{shop.name}</h1>
+    <p>{t.subtitle}</p>
+   </div>
+  </div>
 
   {orderNo?<div className="success panel">
-   <Check size={36}/><h2>Order received!</h2>
-   <p>Your order number is <b>{orderNo}</b>. Total: <b>{money(placedTotal)}</b>.</p>
-   {paymentMethod==='upi'&&paymentUri?<>
-    <p>Complete payment in your UPI app, then show the successful payment screen to the shop admin.</p>
-    <a className="btn primary full" href={paymentUri}>Pay using UPI</a>
+   <Check size={36}/><h2>{t.orderReceivedTitle}</h2>
+   <p>{placedIsService?t.serviceReceivedMsg(orderNo):t.orderNumberMsg(orderNo, money(placedTotal))}</p>
+   {!placedIsService&&(paymentMethod==='upi'&&paymentUri?<>
+    <p>{t.upiInstruction}</p>
+    <a className="btn primary full" href={paymentUri}>{t.payUpiBtn}</a>
     <div className="qr"><QRCodeSVG value={paymentUri} size={190} level="H" includeMargin/></div>
-    <p className="tiny muted">If the UPI app does not open, scan this QR code from another device or copy the shop UPI ID: <b>{shop?.upi_id}</b></p>
-    <button type="button" className="btn secondary full" onClick={()=>navigator.clipboard?.writeText(shop?.upi_id||'')}>Copy UPI ID</button>
-   </>:<p>Pay at the counter when you collect your prints.</p>}
-   <button className="btn secondary" onClick={()=>{setOrderNo('');setMessage('');setSides('');setPaymentUri('');}}>Place another order</button>
+    <p className="tiny muted">{t.upiFallback(shop?.upi_id||'')}</p>
+    <button type="button" className="btn secondary full" onClick={()=>navigator.clipboard?.writeText(shop?.upi_id||'')}>{t.copyUpiBtn}</button>
+   </>:<p>{t.counterInstruction}</p>)}
+   {placedIsService&&<p>{t.counterInstruction}</p>}
+   <button type="button" className="btn secondary full" onClick={shareOrderViaWhatsApp}><MessageCircle size={16}/> {t.sendWhatsappBtn}</button>
+   <button className="btn primary full" onClick={()=>{setOrderNo('');setMessage('');setSides('');setPaymentUri('');setPlacedIsService(false);}}>{t.anotherOrderBtn}</button>
   </div>:
   <form className="panel form customer-form" onSubmit={submit}>
-   <label className="uploadbox"><Upload size={25}/><b>Choose documents or photos</b><span>PDF, JPG, JPEG, PNG, WEBP · max 20 MB each · up to 30 files</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={e=>handleFiles(e.target.files)}/></label>
-   <div className="format-note">Free-first format support: PDF and common image formats. For Word, Excel or PowerPoint, save/export as PDF before uploading.</div>
+   <div className="field">
+    <div className="choice">
+     <button type="button" className={mode==='print'?'chosen':''} onClick={()=>{setMode('print');setMessage('');}}><b>{t.modePrint}</b><span>PDF & photo printing</span></button>
+     <button type="button" className={mode==='service'?'chosen':''} onClick={()=>{setMode('service');setMessage('');}}><b>{t.modeService}</b><span>PAN, Voter, Passport & forms</span></button>
+    </div>
+   </div>
+
+   {mode==='service'&&<>
+    <div className="field">
+     <label>{t.serviceTypeLabel}</label>
+     <div className="choice">
+      <button type="button" className={serviceKind==='pan'?'chosen':''} onClick={()=>setServiceKind('pan')}><b>{t.servicePan}</b></button>
+      <button type="button" className={serviceKind==='voter'?'chosen':''} onClick={()=>setServiceKind('voter')}><b>{t.serviceVoter}</b></button>
+      <button type="button" className={serviceKind==='passport'?'chosen':''} onClick={()=>setServiceKind('passport')}><b>{t.servicePassport}</b></button>
+      <button type="button" className={serviceKind==='other'?'chosen':''} onClick={()=>setServiceKind('other')}><b>{t.serviceOther}</b></button>
+     </div>
+    </div>
+    <div className="field"><label>{t.serviceNoteLabel}</label><input value={serviceNote} onChange={e=>setServiceNote(e.target.value)} placeholder={t.serviceNotePlaceholder}/></div>
+    <small className="muted">{t.serviceUploadHint}</small>
+   </>}
+
+   <label className="uploadbox"><Upload size={25}/><b>{t.chooseFiles}</b><span>{t.fileRules}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={e=>handleFiles(e.target.files)}/></label>
+   <div className="format-note">{t.formatNote}</div>
 
    {entries.length>0&&<>
     <section className="preview-panel">
-     <div className="section-heading"><div><b>File preview</b><small>Move the slider to inspect every uploaded file.</small></div><span className="count-pill">{previewIndex+1} / {entries.length}</span></div>
-     <div className={`preview-stage ${entries[previewIndex]?.printType==='bw'?'preview-bw':''}`}>{previewUrl&&(isPdf(entries[previewIndex].file)?<iframe title="Uploaded PDF preview" src={previewUrl} />:<img src={previewUrl} alt={entries[previewIndex].file.name}/> )}</div>
-     <div className="preview-mode-note"><span className={entries[previewIndex]?.printType==='bw'?'mode-bw':'mode-color'}>{entries[previewIndex]?.printType==='bw'?'B&W preview':'Colour preview'}</span><small>{entries[previewIndex]?.printType==='bw'?'The preview is shown in grayscale. PDF files are sent unchanged; set the shop printer to grayscale when printing. Image files are converted to grayscale in the print-ready PDF.':'The original colour appearance is preserved.'}</small></div>
-     <div className="preview-controls"><button type="button" className="btn secondary smallbtn" disabled={previewIndex===0} onClick={()=>setPreviewIndex(i=>Math.max(0,i-1))}>Previous</button><input aria-label="Preview file number" type="range" min="0" max={Math.max(0,entries.length-1)} value={previewIndex} onChange={e=>setPreviewIndex(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={previewIndex===entries.length-1} onClick={()=>setPreviewIndex(i=>Math.min(entries.length-1,i+1))}>Next</button></div>
-     <div className="current-file"><b>{entries[previewIndex].file.name}</b><span>{entries[previewIndex].pages} page(s)</span></div>
+     <div className="section-heading"><div><b>{t.filePreview}</b><small>{t.previewHint}</small></div><span className="count-pill">{previewIndex+1} / {entries.length}</span></div>
+     <div className={`preview-stage ${mode==='print'&&entries[previewIndex]?.printType==='bw'?'preview-bw':''}`}>{previewUrl&&(isPdf(entries[previewIndex].file)?<iframe title="Uploaded PDF preview" src={previewUrl} />:<img src={previewUrl} alt={entries[previewIndex].file.name}/> )}</div>
+     {mode==='print'&&<div className="preview-mode-note"><span className={entries[previewIndex]?.printType==='bw'?'mode-bw':'mode-color'}>{entries[previewIndex]?.printType==='bw'?t.bwPreview:t.colorPreview}</span><small>{entries[previewIndex]?.printType==='bw'?t.bwNote:t.colorNote}</small></div>}
+     <div className="preview-controls"><button type="button" className="btn secondary smallbtn" disabled={previewIndex===0} onClick={()=>setPreviewIndex(i=>Math.max(0,i-1))}>{t.previous}</button><input aria-label="Preview file number" type="range" min="0" max={Math.max(0,entries.length-1)} value={previewIndex} onChange={e=>setPreviewIndex(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={previewIndex===entries.length-1} onClick={()=>setPreviewIndex(i=>Math.min(entries.length-1,i+1))}>{t.next}</button></div>
+     <div className="current-file"><b>{entries[previewIndex].file.name}</b><span>{t.pageCount(entries[previewIndex].pages)}</span></div>
     </section>
 
-    {sides==='double'&&<section className="duplex-preview">
-     <div className="section-heading"><div><b>Double-side sheet preview</b><small>See the front and back pages of each physical sheet.</small></div><span className="count-pill">Sheet {duplexSheet+1} / {Math.max(1,Math.ceil(entries[previewIndex].pages/2))}</span></div>
-     <div className="duplex-controls"><button type="button" className="btn secondary smallbtn" disabled={duplexSheet===0} onClick={()=>setDuplexSheet(n=>Math.max(0,n-1))}>Previous sheet</button><input aria-label="Double-side sheet number" type="range" min="0" max={Math.max(0,Math.ceil(entries[previewIndex].pages/2)-1)} value={duplexSheet} onChange={e=>setDuplexSheet(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={duplexSheet>=Math.ceil(entries[previewIndex].pages/2)-1} onClick={()=>setDuplexSheet(n=>Math.min(Math.ceil(entries[previewIndex].pages/2)-1,n+1))}>Next sheet</button></div>
+    {mode==='print'&&sides==='double'&&<section className="duplex-preview">
+     <div className="section-heading"><div><b>{t.duplexTitle}</b><small>{t.duplexHint}</small></div><span className="count-pill">{t.sheetLabel(duplexSheet+1, Math.max(1,Math.ceil(entries[previewIndex].pages/2)))}</span></div>
+     <div className="duplex-controls"><button type="button" className="btn secondary smallbtn" disabled={duplexSheet===0} onClick={()=>setDuplexSheet(n=>Math.max(0,n-1))}>{t.prevSheet}</button><input aria-label="Double-side sheet number" type="range" min="0" max={Math.max(0,Math.ceil(entries[previewIndex].pages/2)-1)} value={duplexSheet} onChange={e=>setDuplexSheet(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={duplexSheet>=Math.ceil(entries[previewIndex].pages/2)-1} onClick={()=>setDuplexSheet(n=>Math.min(Math.ceil(entries[previewIndex].pages/2)-1,n+1))}>{t.nextSheet}</button></div>
      <div className="duplex-pages">
-      <div className="duplex-page"><b>FRONT · PAGE {duplexSheet*2+1}</b>{isPdf(entries[previewIndex].file)?<iframe title="Front side page preview" src={`${previewUrl}#page=${duplexSheet*2+1}&toolbar=0&navpanes=0`}/>:<img src={previewUrl} alt="Front side preview"/>}</div>
-      <div className="duplex-page"><b>BACK · PAGE {duplexSheet*2+2}</b>{duplexSheet*2+2>entries[previewIndex].pages?<div className="blank-back">Blank back<br/><small>This sheet has no second page.</small></div>:<iframe title="Back side page preview" src={`${previewUrl}#page=${duplexSheet*2+2}&toolbar=0&navpanes=0`}/>}</div>
+      <div className="duplex-page"><b>{t.frontPage(duplexSheet*2+1)}</b>{isPdf(entries[previewIndex].file)?<iframe title="Front side page preview" src={`${previewUrl}#page=${duplexSheet*2+1}&toolbar=0&navpanes=0`}/>:<img src={previewUrl} alt="Front side preview"/>}</div>
+      <div className="duplex-page"><b>{t.backPage(duplexSheet*2+2)}</b>{duplexSheet*2+2>entries[previewIndex].pages?<div className="blank-back">{t.blankBackTitle}<br/><small>{t.blankBackDesc}</small></div>:<iframe title="Back side page preview" src={`${previewUrl}#page=${duplexSheet*2+2}&toolbar=0&navpanes=0`}/>}</div>
      </div>
     </section>}
 
     <section className="field">
-     <div className="section-heading"><div><b>Your uploaded files</b><small>Every file starts as an individual print. Select any files to combine.</small></div><span className="count-pill">{entries.length} files</span></div>
-     <div className="customer-file-list">{entries.map((entry,index)=><div className={`customer-file ${groupedIds.has(entry.id)?'in-group':''}`} key={entry.id}>
-      <input type="checkbox" aria-label={`Select ${entry.file.name} for grid`} checked={selectedIds.includes(entry.id)} disabled={groupedIds.has(entry.id)} onChange={()=>toggleSelected(entry.id)}/>
-      <button type="button" className="file-name-button" onClick={()=>setPreviewIndex(index)}><FileText size={17}/><span>{entry.file.name}<small>{entry.pages} page(s) · {groupedIds.has(entry.id)?'In A4 grid':'Individual print'}</small></span></button>
-      <select aria-label={`Print type for ${entry.file.name}`} value={entry.printType} disabled={groupedIds.has(entry.id)} onChange={e=>setEntries(old=>old.map(x=>x.id===entry.id?{...x,printType:e.target.value as 'bw'|'color'}:x))}><option value="bw">B&W</option><option value="color">Colour</option></select>
-      <button type="button" className="remove-file" aria-label={`Remove ${entry.file.name}`} onClick={()=>{setEntries(old=>old.filter(x=>x.id!==entry.id));setGroups(old=>old.map(g=>({...g,fileIds:g.fileIds.filter(id=>id!==entry.id)})).filter(g=>g.fileIds.length>=2));setSelectedIds(old=>old.filter(id=>id!==entry.id));}}> <Trash2 size={15}/></button>
+     <div className="section-heading"><div><b>{t.uploadedFiles}</b><small>{mode==='print'?t.uploadedHint:t.serviceUploadHint}</small></div><span className="count-pill">{t.filesCount(entries.length)}</span></div>
+     <div className="customer-file-list">{entries.map((entry,index)=><div className="customer-file" key={entry.id}>
+      <button type="button" className="file-name-button" onClick={()=>setPreviewIndex(index)}><FileText size={17}/><span>{entry.file.name}<small>{t.pageCount(entry.pages)}</small></span></button>
+      {mode==='print'&&<select aria-label={`Print type for ${entry.file.name}`} value={entry.printType} onChange={e=>setEntries(old=>old.map(x=>x.id===entry.id?{...x,printType:e.target.value as 'bw'|'color'}:x))}><option value="bw">{t.bw}</option><option value="color">{t.color}</option></select>}
+      <button type="button" className="remove-file" aria-label={t.removeFile} onClick={()=>setEntries(old=>old.filter(x=>x.id!==entry.id))}><Trash2 size={15}/></button>
      </div>)}</div>
-
-     <div className="grid-tools">
-      <b>Combine selected files</b>
-      <div className="preset-row"><button type="button" className="btn secondary smallbtn" onClick={()=>createGroup(2,1)}>2 in 1</button><button type="button" className="btn secondary smallbtn" onClick={()=>createGroup(2,2)}>2 × 2</button><button type="button" className="btn secondary smallbtn" onClick={()=>createGroup(2,3)}>2 × 3</button><button type="button" className="btn secondary smallbtn" onClick={()=>createGroup(3,3)}>3 × 3</button></div>
-      <div className="custom-grid">
-       <label>Custom columns<input type="number" min="1" max="6" value={customCols} onChange={e=>setCustomCols(Math.max(1,Math.min(6,Number(e.target.value)||1)))}/></label>
-       <label>Rows<input type="number" min="1" max="8" value={customRows} onChange={e=>setCustomRows(Math.max(1,Math.min(8,Number(e.target.value)||1)))}/></label>
-       <label>Paper direction<select value={orientation} onChange={e=>setOrientation(e.target.value as 'portrait'|'landscape')}><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
-       <label>Margin (pt)<input type="number" min="0" max="80" value={gridMargin} onChange={e=>setGridMargin(Math.max(0,Math.min(80,Number(e.target.value)||0)))}/></label>
-       <label>Gap (pt)<input type="number" min="0" max="40" value={gridGap} onChange={e=>setGridGap(Math.max(0,Math.min(40,Number(e.target.value)||0)))}/></label>
-       <button type="button" className="btn primary smallbtn" onClick={()=>createGroup(customCols,customRows)}>Create custom grid</button>
-      </div>
-     </div>
     </section>
 
-    {groups.length>0&&<section className="layout-groups">
-     <b>Combined A4 sheets</b>
-     {groups.map((g,i)=><div className="layout-group" key={g.id}>
-      <div>
-       <strong>Sheet {i+1} · {g.fileIds.length} files</strong>
-       <small>{g.columns} columns × {g.rows} rows · {g.orientation} · {g.margin} pt margin · {g.gap} pt gap</small>
-       <div className="group-file-order">{g.fileIds.map((fileId,fileIndex)=>{const file=entries.find(e=>e.id===fileId);return <div className="group-file-row" key={fileId}><span>{fileIndex+1}. {file?.file.name||'File'}</span><button type="button" aria-label="Move file up" disabled={fileIndex===0} onClick={()=>moveGroupFile(g.id,fileIndex,-1)}>↑</button><button type="button" aria-label="Move file down" disabled={fileIndex===g.fileIds.length-1} onClick={()=>moveGroupFile(g.id,fileIndex,1)}>↓</button></div>;})}</div>
-       <div className="group-adjust">
-        <label>Margin <input aria-label="Grid margin" type="number" min="0" max="80" value={g.margin} onChange={e=>setGroups(old=>old.map(x=>x.id===g.id?{...x,margin:Math.max(0,Math.min(80,Number(e.target.value)||0))}:x))}/></label>
-        <label>Gap <input aria-label="Grid gap" type="number" min="0" max="40" value={g.gap} onChange={e=>setGroups(old=>old.map(x=>x.id===g.id?{...x,gap:Math.max(0,Math.min(40,Number(e.target.value)||0))}:x))}/></label>
-       </div>
+    {mode==='print'&&<>
+     <div className="field">
+      <label>{t.sidesQuestion}</label>
+      <div className="choice">
+       <button type="button" className={sides==='single'?'chosen':''} onClick={()=>setSides('single')}><b>{t.singleSide}</b><span>{t.singleSideDesc}</span></button>
+       <button type="button" className={sides==='double'?'chosen':''} onClick={()=>setSides('double')}><b>{t.doubleSide}</b><span>{t.doubleSideDesc}</span></button>
       </div>
-      <div className="group-actions"><button type="button" className="btn secondary smallbtn" onClick={()=>previewGroup(g)}>A4 preview</button><button type="button" className="btn danger smallbtn" onClick={()=>removeGroup(g.id)}>Ungroup</button></div>
-     </div>)}
-    </section>}
-
-    <div className="field">
-     <label>Print on which sides?</label>
-     <div className="choice">
-      <button type="button" className={sides==='single'?'chosen':''} onClick={()=>setSides('single')}><b>Single-side</b><span>One printed side per sheet</span></button>
-      <button type="button" className={sides==='double'?'chosen':''} onClick={()=>setSides('double')}><b>Double-side</b><span>Front and back of each sheet</span></button>
+      {!sides&&<small className="message">{t.chooseSideMsg}</small>}
      </div>
-     {!sides&&<small className="message">Please choose a printing side before continuing.</small>}
-     <small className="muted tiny">A4 grids combined on one sheet are treated as one-sided single-sheet prints.</small>
-    </div>
 
-    <div className="field"><label>Copies of each print sheet</label><input type="number" min="1" max="100" step="1" inputMode="numeric" value={copiesText} onChange={e=>setCopiesText(e.target.value)} onBlur={()=>setCopiesText(String(copies))}/></div>
-    <div className="total"><span>Estimated print sheets (before copies)</span><b>{printSheets}</b></div>
-    <div className="total"><span>Estimated total</span><b>{money(estimate)}</b></div>
+     <div className="field"><label>{t.copiesLabel}</label><input type="number" min="1" max="100" step="1" inputMode="numeric" value={copiesText} onChange={e=>setCopiesText(e.target.value)} onBlur={()=>setCopiesText(String(copies))}/></div>
+     <div className="total"><span>{t.estSheets}</span><b>{printSheets}</b></div>
+     <div className="total"><span>{t.estTotal}</span><b>{money(estimate)}</b></div>
 
-    <div className="field">
-     <label>Payment method</label>
-     <div className="choice">
-      <button type="button" className={paymentMethod==='upi'?'chosen':''} onClick={()=>setPaymentMethod('upi')}><b>Pay using UPI</b><span>PhonePe, Google Pay, Paytm and others</span></button>
-      <button type="button" className={paymentMethod==='counter'?'chosen':''} onClick={()=>setPaymentMethod('counter')}><b>Pay at the counter</b><span>Pay when collecting prints</span></button>
+     <div className="field">
+      <label>{t.paymentLabel}</label>
+      <div className="choice">
+       <button type="button" className={paymentMethod==='upi'?'chosen':''} onClick={()=>setPaymentMethod('upi')}><b>{t.upiOption}</b><span>{t.upiDesc}</span></button>
+       <button type="button" className={paymentMethod==='counter'?'chosen':''} onClick={()=>setPaymentMethod('counter')}><b>{t.counterOption}</b><span>{t.counterDesc}</span></button>
+      </div>
+      {paymentMethod==='upi'&&!shop?.upi_id&&<small className="message">{t.upiNotConfigured}</small>}
      </div>
-     {paymentMethod==='upi'&&!shop?.upi_id&&<small className="message">UPI is not configured by this shop yet. Choose pay at the counter.</small>}
-    </div>
+    </>}
    </>}
 
-   <div className="field"><label>Your name</label><input required value={name} onChange={e=>setName(e.target.value)} placeholder="Name"/></div>
-   <div className="field"><label>Phone number (optional)</label><input value={phone} onChange={e=>setPhone(e.target.value)} placeholder="For order updates" inputMode="tel"/></div>
-   <small className="muted">Each selected grid becomes one A4 PDF sheet. Individual PDFs keep all their pages. Image files are fitted onto A4. A grid can contain images and single-page PDFs; multi-page PDFs stay individual.</small>
+   <div className="field"><label>{t.yourName}</label><input required value={name} onChange={e=>setName(e.target.value)} placeholder={t.namePlaceholder}/></div>
+   <div className="field"><label>{t.phoneLabel}</label><input value={phone} onChange={e=>setPhone(e.target.value)} placeholder={t.phonePlaceholder} inputMode="tel"/></div>
+   {mode==='print'&&<small className="muted">{t.footerNote}</small>}
    {message&&<p className="message">{message}</p>}
-   <button className="btn primary full" disabled={busy||!entries.length||!sides||(paymentMethod==='upi'&&!shop?.upi_id)}>{busy?'Preparing print-ready PDFs and sending…':'Send print order'} <Upload size={17}/></button>
+   <button className="btn primary full" disabled={busy||!entries.length||(mode==='print'&&(!sides||(paymentMethod==='upi'&&!shop?.upi_id)))}>{busy?t.submittingBtn:(mode==='service'?t.serviceSubmitBtn:t.submitBtn)} <Upload size={17}/></button>
   </form>}
-
-  {layoutPreviewUrl&&<div className="layout-preview-backdrop" role="dialog" aria-modal="true"><div className="layout-preview-dialog"><div className="section-heading"><b>{layoutPreviewTitle}</b><button type="button" className="btn secondary smallbtn" onClick={()=>{URL.revokeObjectURL(layoutPreviewUrl);setLayoutPreviewUrl('');}}>Close</button></div><iframe title="A4 combined print preview" src={layoutPreviewUrl}/><p className="muted tiny">This is the actual PDF sheet that will be sent to the shop.</p></div></div>}
  </main>;
 }
 
@@ -445,6 +765,8 @@ function Admin(){
  const [rates,setRates]=useState({bw_single_price:'3',color_single_price:'5',bw_double_price:'3',color_double_price:'5',upi_id:''});
  const [voices,setVoices]=useState<SpeechSynthesisVoice[]>([]);
  const [selectedVoice,setSelectedVoice]=useState<string>(()=>localStorage.getItem('printqr-voice')||'');
+ const [compressPreset,setCompressPreset]=useState<CompressPreset>('balanced');
+ const [compressingItemId,setCompressingItemId]=useState<string|null>(null);
  const knownOrderIdsRef=useRef<Set<string>>(new Set());
  const hasLoadedOrdersRef=useRef(false);
 
@@ -490,7 +812,8 @@ function Admin(){
   knownOrderIdsRef.current=new Set(all.map(o=>o.id));
   if(hasLoadedOrdersRef.current && incomingNew.length>0){
    const latest=incomingNew[0];
-   speakUrgentAlert(`Annaa urgent! Kotha print order vachindhi from ${latest.customer_name}.`,selectedVoice);
+   const info=parseCustomerDisplay(latest.customer_name);
+   speakUrgentAlert(`Annaa urgent! Kotha print order vachindhi from ${info.displayName}.`,selectedVoice);
   }
   hasLoadedOrdersRef.current=true;
   setOrders(all);setLoading(false);
@@ -510,6 +833,15 @@ function Admin(){
  }
 
  async function login(e:React.FormEvent){e.preventDefault();setError('');const {error}=await supabase.auth.signInWithPassword({email,password});if(error)setError(error.message);}
+
+ async function signInWithGoogle(){
+  setError('');
+  const {error}=await supabase.auth.signInWithOAuth({
+   provider:'google',
+   options:{redirectTo:`${window.location.origin}/admin`},
+  });
+  if(error)setError(error.message);
+ }
 
  async function forgotPassword(){
   setError('');
@@ -549,7 +881,8 @@ function Admin(){
 
  async function deleteOrder(order:Order){
   if(!shop)return;
-  const confirmed=window.confirm(`Permanently delete order ${order.order_number}? This removes the customer's name, phone number, order details and every uploaded file from Supabase Storage. Any payment already received stays in anonymous shop earnings. This cannot be undone.`);
+  const info=parseCustomerDisplay(order.customer_name);
+  const confirmed=window.confirm(`Permanently delete order ${order.order_number} (${info.displayName})? This removes the customer details and every uploaded file from Supabase Storage. Any payment already received stays in anonymous shop earnings. This cannot be undone.`);
   if(!confirmed)return;
   setDeletingOrderId(order.id);setError('');
   try{
@@ -592,9 +925,62 @@ function Admin(){
   if(!w)setError('Please allow pop-ups to open the print document.');
  }
 
+ async function downloadFile(item:OrderItem){
+  setError('');
+  const {data,error}=await supabase.storage.from('print-files').createSignedUrl(item.file_path,120);
+  if(error){setError(error.message);return;}
+  const resp=await fetch(data.signedUrl);
+  const blob=await resp.blob();
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;
+  a.download=item.file_name;
+  a.click();
+  URL.revokeObjectURL(url);
+ }
+
+ async function compressAndDownload(item:OrderItem){
+  setError('');
+  if(!isImage({ name: item.file_name, type: '' } as File)){
+   setError('Built-in file compression currently supports image files (JPG, PNG, WEBP). For PDFs, use Open / Download and compress in your PDF tool if needed.');
+   return;
+  }
+  setCompressingItemId(item.id);
+  try{
+   const {data,error}=await supabase.storage.from('print-files').createSignedUrl(item.file_path,120);
+   if(error)throw error;
+   const resp=await fetch(data.signedUrl);
+   const rawBlob=await resp.blob();
+   const sourceFile=new File([rawBlob],item.file_name,{type:rawBlob.type||'image/jpeg'});
+   const {blob:compressedBlob,fileName}=await compressImageBlob(sourceFile,compressPreset);
+   const url=URL.createObjectURL(compressedBlob);
+   const a=document.createElement('a');
+   a.href=url;
+   a.download=fileName;
+   a.click();
+   URL.revokeObjectURL(url);
+   const kb=Math.max(1,Math.round(compressedBlob.size/1024));
+   setError(`Downloaded ${fileName} (~${kb} KB).`);
+  }catch(err:any){
+   setError(err.message||'Could not compress file.');
+  }finally{
+   setCompressingItemId(null);
+  }
+ }
+
+ function messageCustomerWhatsApp(order:Order){
+  const info=parseCustomerDisplay(order.customer_name);
+  const phoneDigits=formatWhatsAppPhone(order.customer_phone);
+  const text=`Hello ${info.displayName}, your request ${order.order_number} at ${shop?.name||'our shop'} is being processed.`;
+  const url=phoneDigits
+    ? `https://api.whatsapp.com/send?phone=${phoneDigits}&text=${encodeURIComponent(text)}`
+    : `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
+  window.open(url,'_blank','noopener,noreferrer');
+ }
+
  if(!configured)return <main className="narrow"><SetupNotice/><div className="panel"><h2>Admin dashboard</h2><p>After connecting Supabase, shop owners can sign in here.</p></div></main>;
 
- if(!session)return <main className="narrow"><form className="panel form" onSubmit={login}><div className="eyebrow">SHOP OWNER ACCESS</div><h1>Admin login</h1><p className="muted">Sign in with your shop owner account.</p><div className="field"><label>Email</label><input type="email" required value={email} onChange={e=>setEmail(e.target.value)}/></div><div className="field"><label>Password</label><input type="password" required value={password} onChange={e=>setPassword(e.target.value)}/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Sign in</button><button type="button" className="btn full" onClick={forgotPassword}>Forgot password?</button><p className="muted tiny">New shop owners: create an account in Supabase Auth first, then sign in.</p></form></main>;
+ if(!session)return <main className="narrow"><form className="panel form" onSubmit={login}><div className="eyebrow">SHOP OWNER ACCESS</div><h1>Admin login</h1><p className="muted">Sign in with your shop owner account.</p><div className="field"><label>Email</label><input type="email" required value={email} onChange={e=>setEmail(e.target.value)}/></div><div className="field"><label>Password</label><input type="password" required value={password} onChange={e=>setPassword(e.target.value)}/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Sign in</button><button type="button" className="btn secondary full" onClick={signInWithGoogle}>Continue with Google</button><button type="button" className="btn full" onClick={forgotPassword}>Forgot password?</button><p className="muted tiny">New shop owners: create an account or sign in with Google, then set up your shop.</p></form></main>;
 
  if(!shop)return <main className="narrow"><form className="panel form" onSubmit={createShop}><div className="eyebrow">GET STARTED</div><h1>Create your shop</h1><p className="muted">Your shop gets its own customer link and QR code.</p><div className="field"><label>Shop name</label><input required value={newShop} onChange={e=>setNewShop(e.target.value)} placeholder="e.g. Sri Lakshmi Xerox"/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Create shop <Plus size={16}/></button><button type="button" className="btn secondary full" onClick={()=>supabase.auth.signOut()}>Sign out</button></form></main>;
 
@@ -605,7 +991,7 @@ function Admin(){
  const url=`${window.location.origin}/s/${shop.slug}`;
 
  return <main className="dashboard">
-  <div className="dashhead"><div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders.</p></div><div style={{display:'flex',gap:'8px',flexWrap:'wrap',alignItems:'center'}}><button type="button" className="btn secondary" onClick={()=>speakUrgentAlert('Annaa urgent! Kotha print order vachindhi.',selectedVoice)}><Volume2 size={16}/> Test alert</button><button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div></div>
+  <div className="dashhead"><div><div className="eyebrow">SHOP DASHBOARD</div><h1>{shop.name}</h1><p className="muted">Manage incoming print orders and service documents.</p></div><div style={{display:'flex',gap:'8px',flexWrap:'wrap',alignItems:'center'}}><button type="button" className="btn secondary" onClick={()=>speakUrgentAlert('Annaa urgent! Kotha print order vachindhi.',selectedVoice)}><Volume2 size={16}/> Test alert</button><button className="btn secondary" onClick={()=>supabase.auth.signOut()}><LogOut size={16}/> Sign out</button></div></div>
   <div className="dashgrid">
    <section className="panel qrpanel"><h3><QrCode size={18}/> Your shop QR code</h3><div className="qr"><QRCodeSVG value={url} size={180} level="H" includeMargin/></div><p className="tiny muted">Print this QR and display it at your shop.</p><a href={url} target="_blank" rel="noreferrer" className="link">Open customer page <ExternalLink size={14}/></a><button className="btn secondary full" onClick={()=>{const svg=document.querySelector('.qr svg') as SVGElement|null;if(!svg)return;const blob=new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${shop.slug}-qr.svg`;a.click();URL.revokeObjectURL(a.href);}}>Download QR code</button></section>
    <section className="panel metrics">
@@ -631,32 +1017,64 @@ function Admin(){
    <button className="btn primary" disabled={savingSettings}>{savingSettings?'Saving…':'Save shop settings'}</button>
   </form>
 
-  <div className="ordershead"><h2>Orders</h2><button className="btn secondary" onClick={()=>Promise.all([loadOrders(shop.id),loadEarnings(shop.id)])}><RefreshCw size={15}/> Refresh</button></div>
+  <div className="ordershead">
+   <h2>Orders & service files</h2>
+   <div style={{display:'flex',gap:'8px',alignItems:'center',flexWrap:'wrap'}}>
+    <label className="tiny muted" style={{display:'flex',alignItems:'center',gap:'6px'}}>
+     Image compress:
+     <select value={compressPreset} onChange={e=>setCompressPreset(e.target.value as CompressPreset)}>
+      <option value="balanced">Balanced (1800px · 78%)</option>
+      <option value="compact">Compact (1400px · 58%)</option>
+      <option value="small">Small / Portal (1080px · 42%)</option>
+     </select>
+    </label>
+    <button className="btn secondary" onClick={()=>Promise.all([loadOrders(shop.id),loadEarnings(shop.id)])}><RefreshCw size={15}/> Refresh</button>
+   </div>
+  </div>
   {error&&<p className="message">{error}</p>}
-  {loading?<p className="muted">Loading orders…</p>:orders.length===0?<div className="panel empty"><Clock3 size={28}/><h3>No orders yet</h3><p>Orders sent through your QR code will appear here.</p></div>:<div className="orderlist">
-   {orders.map(o=><article className="panel order" key={o.id}>
-    <div className="orderinfo"><div><b>{o.order_number}</b><span className={`status ${o.status}`}>{o.status}</span><span className="status">{o.payment_status==='paid'?'paid':'payment pending'}</span></div><p>{o.customer_name}{o.customer_phone?` · ${o.customer_phone}`:''}</p><small>{new Date(o.created_at).toLocaleString()} · {o.payment_method==='upi'?'UPI':'Pay at counter'}</small></div>
-    <div className="orderamount"><b>{money(o.total)}</b><button className="btn secondary smallbtn" onClick={()=>setSelected(selected?.id===o.id?null:o)}>Details / edit</button></div>
-    {selected?.id===o.id&&<div className="orderdetails">
-     {(o.items||[]).map((item,index)=><div className="admin-item" key={item.id}>
-      <div className="itemrow"><div><FileText size={16}/><span>{item.file_name}</span><small>{item.pages} PDF page(s) · {item.sides==='double'?'Double-side':'Single-side'}</small></div><button className="btn primary smallbtn" onClick={()=>printFile(item)}>Open to print <Printer size={14}/></button></div>
-      <div className="admin-edit-grid">
-       <label>Colour mode<select value={item.print_type} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,print_type:e.target.value}:it)}:x))}><option value="bw">B&W</option><option value="color">Colour</option></select></label>
-       <label>Sides<select value={item.sides||'single'} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,sides:e.target.value}:it)}:x))}><option value="single">Single-side</option><option value="double">Double-side</option></select></label>
-       <label>Copies<input type="number" min="1" max="100" value={item.copies} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,copies:Math.max(1,Math.min(100,Number(e.target.value)||1))}:it)}:x))}/></label>
+  {loading?<p className="muted">Loading orders…</p>:orders.length===0?<div className="panel empty"><Clock3 size={28}/><h3>No orders yet</h3><p>Orders and service files sent through your QR code will appear here.</p></div>:<div className="orderlist">
+   {orders.map(o=>{
+    const info=parseCustomerDisplay(o.customer_name);
+    return <article className="panel order" key={o.id}>
+     <div className="orderinfo">
+      <div>
+       <b>{o.order_number}</b>
+       <span className={`status ${o.status}`}>{o.status}</span>
+       {info.isService&&<span className="status">{info.serviceLabel}</span>}
+       {!info.isService&&<span className="status">{o.payment_status==='paid'?'paid':'payment pending'}</span>}
       </div>
-     </div>)}
-     <button className="btn primary smallbtn" onClick={()=>saveOrderItems(orders.find(x=>x.id===o.id)||o)}>Save print setting changes & recalculate total</button>
-     <div className="statusactions">
-      <button className="btn secondary smallbtn" onClick={()=>status(o.id,'processing')}>Mark processing</button>
-      {o.payment_status!=='paid'&&<button className="btn secondary smallbtn" onClick={()=>markPaid(o)}>Verify payment & mark paid</button>}
-      <button className="btn primary smallbtn" onClick={()=>status(o.id,'completed')}>Complete order <Check size={14}/></button>
-      <button className="btn danger smallbtn" onClick={()=>status(o.id,'cancelled')}>Cancel</button>
-      <button className="btn danger smallbtn" disabled={deletingOrderId===o.id} onClick={()=>deleteOrder(o)}><Trash2 size={14}/>{deletingOrderId===o.id?'Deleting…':'Delete order & customer data'}</button>
+      <p>{info.displayName}{o.customer_phone?` · ${o.customer_phone}`:''}{info.serviceNote?` · Note: ${info.serviceNote}`:''}</p>
+      <small>{new Date(o.created_at).toLocaleString()} · {info.isService?'Service documents':(o.payment_method==='upi'?'UPI':'Pay at counter')}</small>
      </div>
-     <p className="tiny muted">A4 grid files arrive as print-ready PDFs; their customer-created grid arrangement is already flattened and cannot be rearranged here. You can still change colour, sides and copies.</p>
-    </div>}
-   </article>)}
+     <div className="orderamount"><b>{info.isService?'Service':money(o.total)}</b><button className="btn secondary smallbtn" onClick={()=>setSelected(selected?.id===o.id?null:o)}>Details / files</button></div>
+     {selected?.id===o.id&&<div className="orderdetails">
+      {(o.items||[]).map((item,index)=><div className="admin-item" key={item.id}>
+       <div className="itemrow">
+        <div><FileText size={16}/><span>{item.file_name}</span><small>{item.pages} page(s) · {item.sides==='double'?'Double-side':'Single-side'}</small></div>
+        <div style={{display:'flex',gap:'6px',flexWrap:'wrap'}}>
+         <button type="button" className="btn primary smallbtn" onClick={()=>printFile(item)}>Open <Printer size={14}/></button>
+         <button type="button" className="btn secondary smallbtn" onClick={()=>downloadFile(item)}><Download size={14}/> Download</button>
+         {isImage({ name: item.file_name, type: '' } as File)&&<button type="button" className="btn secondary smallbtn" disabled={compressingItemId===item.id} onClick={()=>compressAndDownload(item)}><Minimize2 size={14}/>{compressingItemId===item.id?'Compressing…':'Compress & save'}</button>}
+        </div>
+       </div>
+       {!info.isService&&<div className="admin-edit-grid">
+        <label>Colour mode<select value={item.print_type} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,print_type:e.target.value}:it)}:x))}><option value="bw">B&W</option><option value="color">Colour</option></select></label>
+        <label>Sides<select value={item.sides||'single'} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,sides:e.target.value}:it)}:x))}><option value="single">Single-side</option><option value="double">Double-side</option></select></label>
+        <label>Copies<input type="number" min="1" max="100" value={item.copies} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,copies:Math.max(1,Math.min(100,Number(e.target.value)||1))}:it)}:x))}/></label>
+       </div>}
+      </div>)}
+      {!info.isService&&<button className="btn primary smallbtn" onClick={()=>saveOrderItems(orders.find(x=>x.id===o.id)||o)}>Save print setting changes & recalculate total</button>}
+      <div className="statusactions">
+       <button className="btn secondary smallbtn" onClick={()=>status(o.id,'processing')}>Mark processing</button>
+       {!info.isService&&o.payment_status!=='paid'&&<button className="btn secondary smallbtn" onClick={()=>markPaid(o)}>Verify payment & mark paid</button>}
+       <button className="btn primary smallbtn" onClick={()=>status(o.id,'completed')}>Complete <Check size={14}/></button>
+       <button type="button" className="btn secondary smallbtn" onClick={()=>messageCustomerWhatsApp(o)}><MessageCircle size={14}/> WhatsApp customer</button>
+       <button className="btn danger smallbtn" onClick={()=>status(o.id,'cancelled')}>Cancel</button>
+       <button className="btn danger smallbtn" disabled={deletingOrderId===o.id} onClick={()=>deleteOrder(o)}><Trash2 size={14}/>{deletingOrderId===o.id?'Deleting…':'Delete order & customer data'}</button>
+      </div>
+     </div>}
+    </article>;
+   })}
   </div>}
   <div style={{ height: '80px' }} />
   <OwnerStickyAd />
