@@ -14,6 +14,9 @@ type OrderMode = 'print' | 'service';
 type ServiceKind = 'pan' | 'voter' | 'passport' | 'other';
 type CompressPreset = 'balanced' | 'compact' | 'small';
 
+const AD_KEY = '2756e85de994311245de8de64f3cd0c9';
+const AD_SCRIPT_SRC = 'https://bauval.org/22/2756e85de994311245de8de64f3cd0c9';
+
 const SERVICE_TAG_PREFIX = '[[SVC:';
 const SERVICE_TAG_SUFFIX = ']]';
 
@@ -520,6 +523,192 @@ async function imageToA4Pdf(file: File, orientation: 'portrait' | 'landscape' = 
   return pdf.save();
 }
 
+function buildBannerSrcDoc(): string {
+  return `
+    <!doctype html>
+    <html>
+      <head>
+        <style>
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: 320px;
+            height: 50px;
+            overflow: hidden;
+            background: transparent;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+        </style>
+      </head>
+      <body>
+        <script>
+          atOptions = {
+            'key' : '${AD_KEY}',
+            'format' : 'iframe',
+            'height' : 50,
+            'width' : 320,
+            'params' : {}
+          };
+        </script>
+        <script data-cfasync="false" src="${AD_SCRIPT_SRC}"></script>
+      </body>
+    </html>
+  `;
+}
+
+function CustomerBottomAd() {
+  const [hidden, setHidden] = useState(false);
+  const srcDoc = useMemo(() => buildBannerSrcDoc(), []);
+
+  if (hidden) return null;
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        bottom: 0,
+        left: 0,
+        right: 0,
+        zIndex: 40,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        background: 'rgba(255, 255, 255, 0.96)',
+        borderTop: '1px solid #e2e8f0',
+        boxShadow: '0 -2px 10px rgba(0, 0, 0, 0.08)',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: '336px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '2px 8px 0',
+          fontSize: '10px',
+          color: '#94a3b8',
+        }}
+      >
+        <span>Ad</span>
+        <button
+          type="button"
+          onClick={() => setHidden(true)}
+          aria-label="Hide banner"
+          style={{
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer',
+            padding: '0 4px',
+            fontSize: '12px',
+            lineHeight: 1,
+            color: '#64748b',
+          }}
+        >
+          ×
+        </button>
+      </div>
+      <iframe
+        title="Customer order page banner ad"
+        srcDoc={srcDoc}
+        width={320}
+        height={50}
+        scrolling="no"
+        frameBorder="0"
+        style={{
+          width: '320px',
+          height: '50px',
+          marginBottom: '4px',
+          border: 'none',
+        }}
+      />
+    </div>
+  );
+}
+
+function CustomerPopupAd({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const srcDoc = useMemo(() => buildBannerSrcDoc(), []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Sponsored notice"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 60,
+        background: 'rgba(0, 0, 0, 0.6)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '16px',
+      }}
+    >
+      <div
+        className="panel"
+        style={{
+          width: '100%',
+          maxWidth: '420px',
+          position: 'relative',
+          padding: '18px',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+          <span className="eyebrow">SPONSORED</span>
+          <button
+            type="button"
+            className="btn secondary smallbtn"
+            onClick={onClose}
+            aria-label="Skip popup"
+          >
+            Skip ×
+          </button>
+        </div>
+
+        <div
+          style={{
+            minHeight: '140px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            border: '1px dashed rgba(128,128,128,0.35)',
+            borderRadius: '12px',
+            padding: '12px',
+          }}
+        >
+          <iframe
+            title="Order confirmation sponsored banner"
+            srcDoc={srcDoc}
+            width={320}
+            height={50}
+            scrolling="no"
+            frameBorder="0"
+            style={{
+              width: '320px',
+              height: '50px',
+              border: 'none',
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ShopPage(){
  const {slug=''}=useParams();
  const [lang,setLang]=useState<Lang>(()=>{
@@ -544,6 +733,7 @@ function ShopPage(){
  const [sides,setSides]=useState<'single'|'double'|''>('');
  const [paymentMethod,setPaymentMethod]=useState<'upi'|'counter'>('counter');
  const [previewUrl,setPreviewUrl]=useState('');
+ const [popupOpen,setPopupOpen]=useState(false);
 
  useEffect(()=>{localStorage.setItem('printqr-lang',lang);},[lang]);
  useEffect(()=>{if(!configured)return;supabase.from('shops').select('id,name,slug,bw_price,color_price,bw_single_price,color_single_price,bw_double_price,color_double_price,upi_id').eq('slug',slug).eq('active',true).single().then(({data})=>setShop(data as Shop|null));},[slug]);
@@ -624,6 +814,7 @@ function ShopPage(){
    }else setPaymentUri('');
    setEntries([]);
    setServiceNote('');
+   setPopupOpen(true);
   }catch(err:any){setMessage(err.message||'Could not submit. Please try again.');}
   finally{setBusy(false);}
  }
@@ -670,89 +861,95 @@ function ShopPage(){
    <button type="button" className="btn secondary full" onClick={shareOrderViaWhatsApp}><MessageCircle size={16}/> {t.sendWhatsappBtn}</button>
    <button className="btn primary full" onClick={()=>{setOrderNo('');setMessage('');setSides('');setPaymentUri('');setPlacedIsService(false);}}>{t.anotherOrderBtn}</button>
   </div>:
-  <form className="panel form customer-form" onSubmit={submit}>
-   <div className="field">
-    <div className="choice">
-     <button type="button" className={mode==='print'?'chosen':''} onClick={()=>{setMode('print');setMessage('');}}><b>{t.modePrint}</b><span>PDF & photo printing</span></button>
-     <button type="button" className={mode==='service'?'chosen':''} onClick={()=>{setMode('service');setMessage('');}}><b>{t.modeService}</b><span>PAN, Voter, Passport & forms</span></button>
-    </div>
-   </div>
-
-   {mode==='service'&&<>
+  <>
+   <form className="panel form customer-form" onSubmit={submit}>
     <div className="field">
-     <label>{t.serviceTypeLabel}</label>
      <div className="choice">
-      <button type="button" className={serviceKind==='pan'?'chosen':''} onClick={()=>setServiceKind('pan')}><b>{t.servicePan}</b></button>
-      <button type="button" className={serviceKind==='voter'?'chosen':''} onClick={()=>setServiceKind('voter')}><b>{t.serviceVoter}</b></button>
-      <button type="button" className={serviceKind==='passport'?'chosen':''} onClick={()=>setServiceKind('passport')}><b>{t.servicePassport}</b></button>
-      <button type="button" className={serviceKind==='other'?'chosen':''} onClick={()=>setServiceKind('other')}><b>{t.serviceOther}</b></button>
+      <button type="button" className={mode==='print'?'chosen':''} onClick={()=>{setMode('print');setMessage('');}}><b>{t.modePrint}</b><span>PDF & photo printing</span></button>
+      <button type="button" className={mode==='service'?'chosen':''} onClick={()=>{setMode('service');setMessage('');}}><b>{t.modeService}</b><span>PAN, Voter, Passport & forms</span></button>
      </div>
     </div>
-    <div className="field"><label>{t.serviceNoteLabel}</label><input value={serviceNote} onChange={e=>setServiceNote(e.target.value)} placeholder={t.serviceNotePlaceholder}/></div>
-    <small className="muted">{t.serviceUploadHint}</small>
-   </>}
 
-   <label className="uploadbox"><Upload size={25}/><b>{t.chooseFiles}</b><span>{t.fileRules}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={e=>handleFiles(e.target.files)}/></label>
-   <div className="format-note">{t.formatNote}</div>
-
-   {entries.length>0&&<>
-    <section className="preview-panel">
-     <div className="section-heading"><div><b>{t.filePreview}</b><small>{t.previewHint}</small></div><span className="count-pill">{previewIndex+1} / {entries.length}</span></div>
-     <div className={`preview-stage ${mode==='print'&&entries[previewIndex]?.printType==='bw'?'preview-bw':''}`}>{previewUrl&&(isPdf(entries[previewIndex].file)?<iframe title="Uploaded PDF preview" src={previewUrl} />:<img src={previewUrl} alt={entries[previewIndex].file.name}/> )}</div>
-     {mode==='print'&&<div className="preview-mode-note"><span className={entries[previewIndex]?.printType==='bw'?'mode-bw':'mode-color'}>{entries[previewIndex]?.printType==='bw'?t.bwPreview:t.colorPreview}</span><small>{entries[previewIndex]?.printType==='bw'?t.bwNote:t.colorNote}</small></div>}
-     <div className="preview-controls"><button type="button" className="btn secondary smallbtn" disabled={previewIndex===0} onClick={()=>setPreviewIndex(i=>Math.max(0,i-1))}>{t.previous}</button><input aria-label="Preview file number" type="range" min="0" max={Math.max(0,entries.length-1)} value={previewIndex} onChange={e=>setPreviewIndex(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={previewIndex===entries.length-1} onClick={()=>setPreviewIndex(i=>Math.min(entries.length-1,i+1))}>{t.next}</button></div>
-     <div className="current-file"><b>{entries[previewIndex].file.name}</b><span>{t.pageCount(entries[previewIndex].pages)}</span></div>
-    </section>
-
-    {mode==='print'&&sides==='double'&&<section className="duplex-preview">
-     <div className="section-heading"><div><b>{t.duplexTitle}</b><small>{t.duplexHint}</small></div><span className="count-pill">{t.sheetLabel(duplexSheet+1, Math.max(1,Math.ceil(entries[previewIndex].pages/2)))}</span></div>
-     <div className="duplex-controls"><button type="button" className="btn secondary smallbtn" disabled={duplexSheet===0} onClick={()=>setDuplexSheet(n=>Math.max(0,n-1))}>{t.prevSheet}</button><input aria-label="Double-side sheet number" type="range" min="0" max={Math.max(0,Math.ceil(entries[previewIndex].pages/2)-1)} value={duplexSheet} onChange={e=>setDuplexSheet(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={duplexSheet>=Math.ceil(entries[previewIndex].pages/2)-1} onClick={()=>setDuplexSheet(n=>Math.min(Math.ceil(entries[previewIndex].pages/2)-1,n+1))}>{t.nextSheet}</button></div>
-     <div className="duplex-pages">
-      <div className="duplex-page"><b>{t.frontPage(duplexSheet*2+1)}</b>{isPdf(entries[previewIndex].file)?<iframe title="Front side page preview" src={`${previewUrl}#page=${duplexSheet*2+1}&toolbar=0&navpanes=0`}/>:<img src={previewUrl} alt="Front side preview"/>}</div>
-      <div className="duplex-page"><b>{t.backPage(duplexSheet*2+2)}</b>{duplexSheet*2+2>entries[previewIndex].pages?<div className="blank-back">{t.blankBackTitle}<br/><small>{t.blankBackDesc}</small></div>:<iframe title="Back side page preview" src={`${previewUrl}#page=${duplexSheet*2+2}&toolbar=0&navpanes=0`}/>}</div>
-     </div>
-    </section>}
-
-    <section className="field">
-     <div className="section-heading"><div><b>{t.uploadedFiles}</b><small>{mode==='print'?t.uploadedHint:t.serviceUploadHint}</small></div><span className="count-pill">{t.filesCount(entries.length)}</span></div>
-     <div className="customer-file-list">{entries.map((entry,index)=><div className="customer-file" key={entry.id}>
-      <button type="button" className="file-name-button" onClick={()=>setPreviewIndex(index)}><FileText size={17}/><span>{entry.file.name}<small>{t.pageCount(entry.pages)}</small></span></button>
-      {mode==='print'&&<select aria-label={`Print type for ${entry.file.name}`} value={entry.printType} onChange={e=>setEntries(old=>old.map(x=>x.id===entry.id?{...x,printType:e.target.value as 'bw'|'color'}:x))}><option value="bw">{t.bw}</option><option value="color">{t.color}</option></select>}
-      <button type="button" className="remove-file" aria-label={t.removeFile} onClick={()=>setEntries(old=>old.filter(x=>x.id!==entry.id))}><Trash2 size={15}/></button>
-     </div>)}</div>
-    </section>
-
-    {mode==='print'&&<>
+    {mode==='service'&&<>
      <div className="field">
-      <label>{t.sidesQuestion}</label>
+      <label>{t.serviceTypeLabel}</label>
       <div className="choice">
-       <button type="button" className={sides==='single'?'chosen':''} onClick={()=>setSides('single')}><b>{t.singleSide}</b><span>{t.singleSideDesc}</span></button>
-       <button type="button" className={sides==='double'?'chosen':''} onClick={()=>setSides('double')}><b>{t.doubleSide}</b><span>{t.doubleSideDesc}</span></button>
+       <button type="button" className={serviceKind==='pan'?'chosen':''} onClick={()=>setServiceKind('pan')}><b>{t.servicePan}</b></button>
+       <button type="button" className={serviceKind==='voter'?'chosen':''} onClick={()=>setServiceKind('voter')}><b>{t.serviceVoter}</b></button>
+       <button type="button" className={serviceKind==='passport'?'chosen':''} onClick={()=>setServiceKind('passport')}><b>{t.servicePassport}</b></button>
+       <button type="button" className={serviceKind==='other'?'chosen':''} onClick={()=>setServiceKind('other')}><b>{t.serviceOther}</b></button>
       </div>
-      {!sides&&<small className="message">{t.chooseSideMsg}</small>}
      </div>
-
-     <div className="field"><label>{t.copiesLabel}</label><input type="number" min="1" max="100" step="1" inputMode="numeric" value={copiesText} onChange={e=>setCopiesText(e.target.value)} onBlur={()=>setCopiesText(String(copies))}/></div>
-     <div className="total"><span>{t.estSheets}</span><b>{printSheets}</b></div>
-     <div className="total"><span>{t.estTotal}</span><b>{money(estimate)}</b></div>
-
-     <div className="field">
-      <label>{t.paymentLabel}</label>
-      <div className="choice">
-       <button type="button" className={paymentMethod==='upi'?'chosen':''} onClick={()=>setPaymentMethod('upi')}><b>{t.upiOption}</b><span>{t.upiDesc}</span></button>
-       <button type="button" className={paymentMethod==='counter'?'chosen':''} onClick={()=>setPaymentMethod('counter')}><b>{t.counterOption}</b><span>{t.counterDesc}</span></button>
-      </div>
-      {paymentMethod==='upi'&&!shop?.upi_id&&<small className="message">{t.upiNotConfigured}</small>}
-     </div>
+     <div className="field"><label>{t.serviceNoteLabel}</label><input value={serviceNote} onChange={e=>setServiceNote(e.target.value)} placeholder={t.serviceNotePlaceholder}/></div>
+     <small className="muted">{t.serviceUploadHint}</small>
     </>}
-   </>}
 
-   <div className="field"><label>{t.yourName}</label><input required value={name} onChange={e=>setName(e.target.value)} placeholder={t.namePlaceholder}/></div>
-   <div className="field"><label>{t.phoneLabel}</label><input value={phone} onChange={e=>setPhone(e.target.value)} placeholder={t.phonePlaceholder} inputMode="tel"/></div>
-   {mode==='print'&&<small className="muted">{t.footerNote}</small>}
-   {message&&<p className="message">{message}</p>}
-   <button className="btn primary full" disabled={busy||!entries.length||(mode==='print'&&(!sides||(paymentMethod==='upi'&&!shop?.upi_id)))}>{busy?t.submittingBtn:(mode==='service'?t.serviceSubmitBtn:t.submitBtn)} <Upload size={17}/></button>
-  </form>}
+    <label className="uploadbox"><Upload size={25}/><b>{t.chooseFiles}</b><span>{t.fileRules}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={e=>handleFiles(e.target.files)}/></label>
+    <div className="format-note">{t.formatNote}</div>
+
+    {entries.length>0&&<>
+     <section className="preview-panel">
+      <div className="section-heading"><div><b>{t.filePreview}</b><small>{t.previewHint}</small></div><span className="count-pill">{previewIndex+1} / {entries.length}</span></div>
+      <div className={`preview-stage ${mode==='print'&&entries[previewIndex]?.printType==='bw'?'preview-bw':''}`}>{previewUrl&&(isPdf(entries[previewIndex].file)?<iframe title="Uploaded PDF preview" src={previewUrl} />:<img src={previewUrl} alt={entries[previewIndex].file.name}/> )}</div>
+      {mode==='print'&&<div className="preview-mode-note"><span className={entries[previewIndex]?.printType==='bw'?'mode-bw':'mode-color'}>{entries[previewIndex]?.printType==='bw'?t.bwPreview:t.colorPreview}</span><small>{entries[previewIndex]?.printType==='bw'?t.bwNote:t.colorNote}</small></div>}
+      <div className="preview-controls"><button type="button" className="btn secondary smallbtn" disabled={previewIndex===0} onClick={()=>setPreviewIndex(i=>Math.max(0,i-1))}>{t.previous}</button><input aria-label="Preview file number" type="range" min="0" max={Math.max(0,entries.length-1)} value={previewIndex} onChange={e=>setPreviewIndex(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={previewIndex===entries.length-1} onClick={()=>setPreviewIndex(i=>Math.min(entries.length-1,i+1))}>{t.next}</button></div>
+      <div className="current-file"><b>{entries[previewIndex].file.name}</b><span>{t.pageCount(entries[previewIndex].pages)}</span></div>
+     </section>
+
+     {mode==='print'&&sides==='double'&&<section className="duplex-preview">
+      <div className="section-heading"><div><b>{t.duplexTitle}</b><small>{t.duplexHint}</small></div><span className="count-pill">{t.sheetLabel(duplexSheet+1, Math.max(1,Math.ceil(entries[previewIndex].pages/2)))}</span></div>
+      <div className="duplex-controls"><button type="button" className="btn secondary smallbtn" disabled={duplexSheet===0} onClick={()=>setDuplexSheet(n=>Math.max(0,n-1))}>{t.prevSheet}</button><input aria-label="Double-side sheet number" type="range" min="0" max={Math.max(0,Math.ceil(entries[previewIndex].pages/2)-1)} value={duplexSheet} onChange={e=>setDuplexSheet(Number(e.target.value))}/><button type="button" className="btn secondary smallbtn" disabled={duplexSheet>=Math.ceil(entries[previewIndex].pages/2)-1} onClick={()=>setDuplexSheet(n=>Math.min(Math.ceil(entries[previewIndex].pages/2)-1,n+1))}>{t.nextSheet}</button></div>
+      <div className="duplex-pages">
+       <div className="duplex-page"><b>{t.frontPage(duplexSheet*2+1)}</b>{isPdf(entries[previewIndex].file)?<iframe title="Front side page preview" src={`${previewUrl}#page=${duplexSheet*2+1}&toolbar=0&navpanes=0`}/>:<img src={previewUrl} alt="Front side preview"/>}</div>
+       <div className="duplex-page"><b>{t.backPage(duplexSheet*2+2)}</b>{duplexSheet*2+2>entries[previewIndex].pages?<div className="blank-back">{t.blankBackTitle}<br/><small>{t.blankBackDesc}</small></div>:<iframe title="Back side page preview" src={`${previewUrl}#page=${duplexSheet*2+2}&toolbar=0&navpanes=0`}/>}</div>
+      </div>
+     </section>}
+
+     <section className="field">
+      <div className="section-heading"><div><b>{t.uploadedFiles}</b><small>{mode==='print'?t.uploadedHint:t.serviceUploadHint}</small></div><span className="count-pill">{t.filesCount(entries.length)}</span></div>
+      <div className="customer-file-list">{entries.map((entry,index)=><div className="customer-file" key={entry.id}>
+       <button type="button" className="file-name-button" onClick={()=>setPreviewIndex(index)}><FileText size={17}/><span>{entry.file.name}<small>{t.pageCount(entry.pages)}</small></span></button>
+       {mode==='print'&&<select aria-label={`Print type for ${entry.file.name}`} value={entry.printType} onChange={e=>setEntries(old=>old.map(x=>x.id===entry.id?{...x,printType:e.target.value as 'bw'|'color'}:x))}><option value="bw">{t.bw}</option><option value="color">{t.color}</option></select>}
+       <button type="button" className="remove-file" aria-label={t.removeFile} onClick={()=>setEntries(old=>old.filter(x=>x.id!==entry.id))}><Trash2 size={15}/></button>
+      </div>)}</div>
+     </section>
+
+     {mode==='print'&&<>
+      <div className="field">
+       <label>{t.sidesQuestion}</label>
+       <div className="choice">
+        <button type="button" className={sides==='single'?'chosen':''} onClick={()=>setSides('single')}><b>{t.singleSide}</b><span>{t.singleSideDesc}</span></button>
+        <button type="button" className={sides==='double'?'chosen':''} onClick={()=>setSides('double')}><b>{t.doubleSide}</b><span>{t.doubleSideDesc}</span></button>
+       </div>
+       {!sides&&<small className="message">{t.chooseSideMsg}</small>}
+      </div>
+
+      <div className="field"><label>{t.copiesLabel}</label><input type="number" min="1" max="100" step="1" inputMode="numeric" value={copiesText} onChange={e=>setCopiesText(e.target.value)} onBlur={()=>setCopiesText(String(copies))}/></div>
+      <div className="total"><span>{t.estSheets}</span><b>{printSheets}</b></div>
+      <div className="total"><span>{t.estTotal}</span><b>{money(estimate)}</b></div>
+
+      <div className="field">
+       <label>{t.paymentLabel}</label>
+       <div className="choice">
+        <button type="button" className={paymentMethod==='upi'?'chosen':''} onClick={()=>setPaymentMethod('upi')}><b>{t.upiOption}</b><span>{t.upiDesc}</span></button>
+        <button type="button" className={paymentMethod==='counter'?'chosen':''} onClick={()=>setPaymentMethod('counter')}><b>{t.counterOption}</b><span>{t.counterDesc}</span></button>
+       </div>
+       {paymentMethod==='upi'&&!shop?.upi_id&&<small className="message">{t.upiNotConfigured}</small>}
+      </div>
+     </>}
+    </>}
+
+    <div className="field"><label>{t.yourName}</label><input required value={name} onChange={e=>setName(e.target.value)} placeholder={t.namePlaceholder}/></div>
+    <div className="field"><label>{t.phoneLabel}</label><input value={phone} onChange={e=>setPhone(e.target.value)} placeholder={t.phonePlaceholder} inputMode="tel"/></div>
+    {mode==='print'&&<small className="muted">{t.footerNote}</small>}
+    {message&&<p className="message">{message}</p>}
+    <button className="btn primary full" disabled={busy||!entries.length||(mode==='print'&&(!sides||(paymentMethod==='upi'&&!shop?.upi_id)))}>{busy?t.submittingBtn:(mode==='service'?t.serviceSubmitBtn:t.submitBtn)} <Upload size={17}/></button>
+   </form>
+   <div style={{ height: '76px' }} />
+   <CustomerBottomAd />
+  </>}
+
+  <CustomerPopupAd open={popupOpen} onClose={() => setPopupOpen(false)} />
  </main>;
 }
 
