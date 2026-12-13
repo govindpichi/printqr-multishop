@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase, configured } from './supabase';
-import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2, Volume2, MessageCircle, Download, Minimize2 } from 'lucide-react';
+import { Printer, QrCode, Upload, FileText, Store, LogOut, Plus, Check, Clock3, RefreshCw, ExternalLink, Trash2, Volume2, MessageCircle, Download, Minimize2, Image as ImageIcon, Layers, RotateCw, ArrowLeftRight, Sliders } from 'lucide-react';
 import { OwnerStickyAd } from './OwnerStickyAd';
 
 type Shop = {id:string;name:string;slug:string;bw_price:number;color_price:number;bw_single_price:number;color_single_price:number;bw_double_price:number;color_double_price:number;upi_id:string|null};
@@ -13,6 +13,7 @@ type Lang = 'en' | 'te' | 'hi';
 type OrderMode = 'print' | 'service';
 type ServiceKind = 'pan' | 'voter' | 'passport' | 'other';
 type CompressPreset = 'balanced' | 'compact' | 'small';
+type MergeLayout = 'id-vertical' | 'id-horizontal' | 'merge-pages';
 
 const AD_KEY = '2756e85de994311245de8de64f3cd0c9';
 const AD_SCRIPT_SRC = 'https://bauval.org/22/2756e85de994311245de8de64f3cd0c9';
@@ -74,7 +75,8 @@ const CUSTOMER_COPY: Record<Lang, {
   serviceNotePlaceholder: string;
   serviceUploadHint: string;
   serviceSubmitBtn: string;
-  chooseFiles: string;
+  choosePhotosBtn: string;
+  chooseDocsBtn: string;
   fileRules: string;
   formatNote: string;
   filePreview: string;
@@ -148,14 +150,15 @@ const CUSTOMER_COPY: Record<Lang, {
     serviceNotePlaceholder: 'e.g. Photo + sign scan, new PAN, address update',
     serviceUploadHint: 'Upload ID photos, signatures, or PDFs so the shop can upload them directly on the portal.',
     serviceSubmitBtn: 'Send service documents',
-    chooseFiles: 'Choose documents or photos',
-    fileRules: 'PDF, JPG, JPEG, PNG, WEBP · max 20 MB each · up to 30 files',
-    formatNote: 'Supported formats: PDF and images (JPG, PNG, WEBP). Save Word, Excel or PowerPoint files as PDF before uploading.',
-    filePreview: 'File preview',
-    previewHint: 'Use the slider or buttons to check each file.',
+    choosePhotosBtn: 'Choose Photos (Gallery)',
+    chooseDocsBtn: 'Choose PDF / Docs',
+    fileRules: 'PDF, JPG, JPEG, PNG, WEBP, BMP · max 20 MB each · up to 30 files',
+    formatNote: 'Tip: Pick multiple photos from your gallery, check 2 photos to request putting both on 1 page, or pick PDFs directly. Big paper (A3/Legal) or bulk discounts are adjusted by the shop counter.',
+    filePreview: 'Page & file preview',
+    previewHint: 'Use the slider or buttons to check every uploaded page/photo.',
     bwPreview: 'B&W preview',
     colorPreview: 'Colour preview',
-    bwNote: 'Shown in grayscale preview. Shop counter can adjust print layout if needed.',
+    bwNote: 'Shown in grayscale preview. Shop counter can combine ID sides or adjust layout.',
     colorNote: 'Original colour appearance is shown.',
     previous: 'Previous',
     next: 'Next',
@@ -170,7 +173,7 @@ const CUSTOMER_COPY: Record<Lang, {
     blankBackTitle: 'Blank back',
     blankBackDesc: 'No second page on this sheet.',
     uploadedFiles: 'Your uploaded files',
-    uploadedHint: 'Choose B&W or Colour for each file.',
+    uploadedHint: 'Tick 2 photos to request combining both on 1 page, and pick B&W or Colour.',
     filesCount: (n) => `${n} file(s)`,
     bw: 'B&W',
     color: 'Colour',
@@ -183,7 +186,7 @@ const CUSTOMER_COPY: Record<Lang, {
     chooseSideMsg: 'Please choose single-side or double-side printing.',
     copiesLabel: 'Number of copies',
     estSheets: 'Estimated print sheets (before copies)',
-    estTotal: 'Estimated total',
+    estTotal: 'Estimated total (A4 standard)',
     paymentLabel: 'Payment method',
     upiOption: 'Pay using UPI',
     upiDesc: 'GPay, PhonePe, Paytm & more',
@@ -194,7 +197,7 @@ const CUSTOMER_COPY: Record<Lang, {
     namePlaceholder: 'Enter your name',
     phoneLabel: 'Phone number (optional)',
     phonePlaceholder: 'For order updates',
-    footerNote: 'Files are sent directly to the shop counter. Layout adjustments can also be handled by the shop.',
+    footerNote: 'Files go straight to the shop counter. ID combining, A3/Legal paper, or bulk discounts are handled at the counter.',
     submittingBtn: 'Preparing and sending…',
     submitBtn: 'Send print order',
     orderReceivedTitle: 'Received by shop!',
@@ -222,14 +225,15 @@ const CUSTOMER_COPY: Record<Lang, {
     serviceNotePlaceholder: 'ఉదా: ఫోటో + సంతకం, కొత్త PAN, అడ్రస్ మార్పు',
     serviceUploadHint: 'వెబ్‌సైట్‌లో అప్‌లోడ్ చేయడానికి షాప్ వారికి అవసరమైన ఫోటోలు లేదా PDF ఫైళ్లు ఎంచుకోండి.',
     serviceSubmitBtn: 'సర్వీస్ డాక్యుమెంట్లు పంపండి',
-    chooseFiles: 'డాక్యుమెంట్లు లేదా ఫోటోలు ఎంచుకోండి',
-    fileRules: 'PDF, JPG, JPEG, PNG, WEBP · ఒక్కో ఫైల్ గరిష్టంగా 20 MB · గరిష్టంగా 30 ఫైళ్లు',
-    formatNote: 'సపోర్ట్ చేసే ఫార్మాట్లు: PDF మరియు ఫోటోలు (JPG, PNG, WEBP). Word, Excel లేదా PowerPoint ఫైళ్లను ముందుగా PDF గా సేవ్ చేసి అప్‌లోడ్ చేయండి.',
-    filePreview: 'ఫైల్ ప్రివ్యూ',
+    choosePhotosBtn: 'ఫోటోలు ఎంచుకోండి (గ్యాలరీ)',
+    chooseDocsBtn: 'PDF / డాక్యుమెంట్లు',
+    fileRules: 'PDF, JPG, JPEG, PNG, WEBP, BMP · ఒక్కో ఫైల్ గరిష్టంగా 20 MB · గరిష్టంగా 30 ఫైళ్లు',
+    formatNote: 'చిట్కా: ఫోన్ గ్యాలరీ నుండి ఫోటోలు ఎంచుకుని, 2 ఫోటోలను 1 పేజీలో కలపమని టిక్ చేయండి లేదా PDF ఎంచుకోండి. పెద్ద పేపర్ లేదా బల్క్ డిస్కౌంట్ షాప్ వద్ద చూసుకుంటారు.',
+    filePreview: 'పేజీ & ఫైల్ ప్రివ్యూ',
     previewHint: 'ప్రతి ఫైల్‌ను చూడటానికి స్లైడర్ లేదా బటన్లు ఉపయోగించండి.',
     bwPreview: 'B&W ప్రివ్యూ',
     colorPreview: 'కలర్ ప్రివ్యూ',
-    bwNote: 'గ్రేస్కేల్ ప్రివ్యూ చూపిస్తుంది. అవసరమైతే షాప్ వద్ద లేఅవుట్ సర్దుబాటు చేయవచ్చు.',
+    bwNote: 'గ్రేస్కేల్ ప్రివ్యూ చూపిస్తుంది. ID కార్డ్ రెండు వైపులా షాప్ వద్ద ఒకే పేజీలో కలిపి ప్రింట్ చేస్తారు.',
     colorNote: 'అసలు రంగులు అలాగే కనిపిస్తాయి.',
     previous: 'మునుపటిది',
     next: 'తదుపరిది',
@@ -244,7 +248,7 @@ const CUSTOMER_COPY: Record<Lang, {
     blankBackTitle: 'ఖాళీ వెనుక పేజీ',
     blankBackDesc: 'ఈ షీట్ వెనుక రెండో పేజీ లేదు.',
     uploadedFiles: 'మీరు అప్‌లోడ్ చేసిన ఫైళ్లు',
-    uploadedHint: 'ప్రతి ఫైల్‌కు B&W లేదా కలర్ ఎంచుకోండి.',
+    uploadedHint: '2 ఫోటోలను 1 పేజీలో కలపడానికి టిక్ చేయండి మరియు B&W లేదా కలర్ ఎంచుకోండి.',
     filesCount: (n) => `${n} ఫైళ్లు`,
     bw: 'B&W',
     color: 'కలర్',
@@ -257,7 +261,7 @@ const CUSTOMER_COPY: Record<Lang, {
     chooseSideMsg: 'దయచేసి సింగిల్ సైడ్ లేదా డబుల్ సైడ్ ఎంచుకోండి.',
     copiesLabel: 'కాపీల సంఖ్య',
     estSheets: 'అంచనా ప్రింట్ షీట్లు (కాపీలకు ముందు)',
-    estTotal: 'అంచనా మొత్తం',
+    estTotal: 'అంచనా మొత్తం (A4 సాధారణం)',
     paymentLabel: 'చెల్లింపు విధానం',
     upiOption: 'UPI ద్వారా చెల్లించండి',
     upiDesc: 'GPay, PhonePe, Paytm మొదలైనవి',
@@ -268,7 +272,7 @@ const CUSTOMER_COPY: Record<Lang, {
     namePlaceholder: 'మీ పేరు రాయండి',
     phoneLabel: 'ఫోన్ నంబర్ (ఐచ్ఛికం)',
     phonePlaceholder: 'ఆర్డర్ అప్‌డేట్ కోసం',
-    footerNote: 'ఫైళ్లు నేరుగా షాప్ కౌంటర్‌కు వెళ్తాయి. లేఅవుట్ మార్పులు షాప్ వద్ద చేయవచ్చు.',
+    footerNote: 'ఫైళ్లు నేరుగా షాప్ కౌంటర్‌కు వెళ్తాయి. ID కలపడం, పెద్ద పేపర్ లేదా బల్క్ డిస్కౌంట్ షాప్ వద్ద చూసుకుంటారు.',
     submittingBtn: 'సిద్ధం చేసి పంపుతోంది…',
     submitBtn: 'ప్రింట్ ఆర్డర్ పంపండి',
     orderReceivedTitle: 'షాప్‌కు అందింది!',
@@ -296,14 +300,15 @@ const CUSTOMER_COPY: Record<Lang, {
     serviceNotePlaceholder: 'जैसे: फोटो + साइन स्कैन, नया PAN, पता बदलना',
     serviceUploadHint: 'पोर्टल पर अपलोड करने के लिए ज़रूरी फ़ोटो या PDF फ़ाइलें चुनें।',
     serviceSubmitBtn: 'सर्विस दस्तावेज़ भेजें',
-    chooseFiles: 'दस्तावेज़ या फ़ोटो चुनें',
-    fileRules: 'PDF, JPG, JPEG, PNG, WEBP · प्रति फ़ाइल अधिकतम 20 MB · अधिकतम 30 फ़ाइलें',
-    formatNote: 'समर्थित फ़ॉर्मेट: PDF और इमेज (JPG, PNG, WEBP)। Word, Excel या PowerPoint फ़ाइलों को पहले PDF में सेव करके अपलोड करें।',
-    filePreview: 'फ़ाइल प्रीव्यू',
+    choosePhotosBtn: 'फ़ोटो चुनें (गैलरी)',
+    chooseDocsBtn: 'PDF / दस्तावेज़',
+    fileRules: 'PDF, JPG, JPEG, PNG, WEBP, BMP · प्रति फ़ाइल अधिकतम 20 MB · अधिकतम 30 फ़ाइलें',
+    formatNote: 'टिप: गैलरी से फ़ोटो चुनें और 2 फ़ोटो को 1 पेज में जोड़ने के लिए बॉक्स टिक करें या PDF चुनें। बड़ा पेपर या बल्क छूट काउंटर पर तय होती है।',
+    filePreview: 'पेज और फ़ाइल प्रीव्यू',
     previewHint: 'हर फ़ाइल देखने के लिए स्लाइडर या बटन का उपयोग करें।',
     bwPreview: 'B&W प्रीव्यू',
     colorPreview: 'कलर प्रीव्यू',
-    bwNote: 'ग्रेस्केल प्रीव्यू दिख रहा है। ज़रूरत होने पर शॉप काउंटर पर लेआउट बदला जा सकता है।',
+    bwNote: 'ग्रेस्केल प्रीव्यू दिख रहा है। ID कार्ड के दोनों तरफ़ शॉप पर एक पेज में जोड़े जा सकते हैं।',
     colorNote: 'मूल रंग वैसा ही दिखेगा।',
     previous: 'पिछला',
     next: 'अगला',
@@ -318,7 +323,7 @@ const CUSTOMER_COPY: Record<Lang, {
     blankBackTitle: 'पीछे का पेज खाली',
     blankBackDesc: 'इस शीट के पीछे दूसरा पेज नहीं है।',
     uploadedFiles: 'आपकी अपलोड की गई फ़ाइलें',
-    uploadedHint: 'हर फ़ाइल के लिए B&W या कलर चुनें।',
+    uploadedHint: '2 फ़ोटो को 1 पेज में जोड़ने के लिए बॉक्स टिक करें और B&W या कलर चुनें।',
     filesCount: (n) => `${n} फ़ाइल`,
     bw: 'B&W',
     color: 'कलर',
@@ -331,7 +336,7 @@ const CUSTOMER_COPY: Record<Lang, {
     chooseSideMsg: 'कृपया सिंगल-साइड या डबल-साइड प्रिंट चुनें।',
     copiesLabel: 'कॉपी की संख्या',
     estSheets: 'अनुमानित प्रिंट शीट (कॉपी से पहले)',
-    estTotal: 'अनुमानित कुल राशि',
+    estTotal: 'अनुमानित कुल राशि (A4 सामान्य)',
     paymentLabel: 'भुगतान का तरीका',
     upiOption: 'UPI से भुगतान करें',
     upiDesc: 'GPay, PhonePe, Paytm आदि',
@@ -342,7 +347,7 @@ const CUSTOMER_COPY: Record<Lang, {
     namePlaceholder: 'अपना नाम लिखें',
     phoneLabel: 'फ़ोन नंबर (वैकल्पिक)',
     phonePlaceholder: 'ऑर्डर अपडेट के लिए',
-    footerNote: 'फ़ाइलें सीधे शॉप काउंटर पर भेजी जाती हैं। लेआउट बदलाव शॉप पर किए जा सकते हैं।',
+    footerNote: 'फ़ाइलें सीधे शॉप काउंटर पर भेजी जाती हैं। ID जोड़ना, बड़ा पेपर या बल्क छूट शॉप पर की जाती है।',
     submittingBtn: 'तैयार और भेजा जा रहा है…',
     submitBtn: 'प्रिंट ऑर्डर भेजें',
     orderReceivedTitle: 'शॉप को मिल गया!',
@@ -451,7 +456,32 @@ function Header(){
 
 function Home(){return <main className="hero"><div className="eyebrow">PRINTING, WITHOUT THE QUEUE</div><h1>Your documents.<br/><span>Ready to print.</span></h1><p>Scan your local Xerox shop's QR code, upload your files and send your print order in minutes.</p><div className="heroactions"><Link className="btn primary" to="/admin">Set up a shop <Plus size={17}/></Link><a className="btn secondary" href="#how">How it works</a></div><div className="steps" id="how"><div><QrCode/><b>Scan QR</b><small>Open your shop page</small></div><div><Upload/><b>Upload files</b><small>Choose print settings</small></div><div><Printer/><b>Collect prints</b><small>Shop prepares your order</small></div></div></main>}
 
-type CustomerFile = { id: string; file: File; printType: 'bw' | 'color'; pages: number };
+type CustomerFile = {
+  id: string;
+  file: File;
+  printType: 'bw' | 'color';
+  pages: number;
+  combineChecked?: boolean;
+  combineGroupId?: string;
+};
+
+type SheetEditorOptions = {
+  swapOrder: boolean;
+  rotationDeg: 0 | 90 | 180 | 270;
+  fitMode: 'contain' | 'cover';
+  brightness: number;
+  contrast: number;
+  forceBw: boolean;
+};
+
+const DEFAULT_SHEET_EDITOR: SheetEditorOptions = {
+  swapOrder: false,
+  rotationDeg: 0,
+  fitMode: 'contain',
+  brightness: 100,
+  contrast: 100,
+  forceBw: false,
+};
 
 const A4_PORTRAIT: [number, number] = [595.28, 841.89];
 
@@ -461,29 +491,92 @@ function pdfBytesToBlob(bytes: Uint8Array): Blob {
   return new Blob([buffer], { type: 'application/pdf' });
 }
 
-const isPdf = (f: File) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
-const isImage = (f: File) => ['image/jpeg','image/png','image/webp'].includes(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name);
+const isPdf = (f: { name: string; type?: string }) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+const isImage = (f: { name: string; type?: string }) =>
+  (!!f.type && f.type.startsWith('image/')) ||
+  /\.(jpe?g|png|webp|bmp|gif|avif|heic|heif)$/i.test(f.name);
 
-async function imageAsJpeg(file: File, grayscale=false, quality=0.94, maxDimension?: number): Promise<Uint8Array> {
-  const bitmap = await createImageBitmap(file);
-  let targetW = bitmap.width;
-  let targetH = bitmap.height;
-  if (maxDimension && Math.max(targetW, targetH) > maxDimension) {
-    const scale = maxDimension / Math.max(targetW, targetH);
-    targetW = Math.max(1, Math.round(targetW * scale));
-    targetH = Math.max(1, Math.round(targetH * scale));
+async function decodeImageToCanvas(
+  file: Blob,
+  maxDimension?: number,
+  adjustments?: { brightness?: number; contrast?: number; grayscale?: boolean }
+): Promise<HTMLCanvasElement> {
+  let source: CanvasImageSource | null = null;
+  let width = 0;
+  let height = 0;
+  let cleanup: (() => void) | null = null;
+
+  try {
+    const bitmap = await createImageBitmap(file);
+    source = bitmap;
+    width = bitmap.width;
+    height = bitmap.height;
+    cleanup = () => bitmap.close();
+  } catch {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Could not decode image file. If it is an iPhone HEIC photo, please save or screenshot it as JPG/PNG first.'));
+        el.src = url;
+      });
+      source = img;
+      width = img.naturalWidth || img.width;
+      height = img.naturalHeight || img.height;
+    } finally {
+      cleanup = () => URL.revokeObjectURL(url);
+    }
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Your browser could not prepare this image.');
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, targetW, targetH);
-  bitmap.close();
-  if(grayscale){const pixels=ctx.getImageData(0,0,canvas.width,canvas.height);for(let i=0;i<pixels.data.length;i+=4){const y=0.2126*pixels.data[i]+0.7152*pixels.data[i+1]+0.0722*pixels.data[i+2];pixels.data[i]=pixels.data[i+1]=pixels.data[i+2]=y;}ctx.putImageData(pixels,0,0);}
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error('Could not convert image.')), 'image/jpeg', quality));
+
+  try {
+    if (!source || !width || !height) {
+      throw new Error('Could not read image dimensions.');
+    }
+    let targetW = width;
+    let targetH = height;
+    if (maxDimension && Math.max(targetW, targetH) > maxDimension) {
+      const scale = maxDimension / Math.max(targetW, targetH);
+      targetW = Math.max(1, Math.round(targetW * scale));
+      targetH = Math.max(1, Math.round(targetH * scale));
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Your browser could not prepare this image.');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const b = adjustments?.brightness ?? 100;
+    const c = adjustments?.contrast ?? 100;
+    const g = adjustments?.grayscale ? ' grayscale(100%)' : '';
+    if (b !== 100 || c !== 100 || g) {
+      ctx.filter = `brightness(${b}%) contrast(${c}%)${g}`;
+    }
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+    ctx.filter = 'none';
+    return canvas;
+  } finally {
+    if (cleanup) cleanup();
+  }
+}
+
+async function imageAsJpeg(
+  file: Blob,
+  grayscale = false,
+  quality = 0.94,
+  maxDimension?: number,
+  adjustments?: { brightness?: number; contrast?: number }
+): Promise<Uint8Array> {
+  const canvas = await decodeImageToCanvas(file, maxDimension, {
+    brightness: adjustments?.brightness ?? 100,
+    contrast: adjustments?.contrast ?? 100,
+    grayscale,
+  });
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob(b => (b ? resolve(b) : reject(new Error('Could not convert image.'))), 'image/jpeg', quality)
+  );
   return new Uint8Array(await blob.arrayBuffer());
 }
 
@@ -613,6 +706,7 @@ function CustomerBottomAd() {
       <iframe
         title="Customer order page banner ad"
         srcDoc={srcDoc}
+        sandbox="allow-scripts allow-same-origin"
         width={320}
         height={50}
         scrolling="no"
@@ -693,6 +787,7 @@ function CustomerPopupAd({ open, onClose }: { open: boolean; onClose: () => void
           <iframe
             title="Order confirmation sponsored banner"
             srcDoc={srcDoc}
+            sandbox="allow-scripts allow-same-origin"
             width={320}
             height={50}
             scrolling="no"
@@ -741,6 +836,37 @@ function ShopPage(){
  useEffect(()=>{if(previewIndex>=entries.length)setPreviewIndex(Math.max(0,entries.length-1));},[entries.length,previewIndex]);
  useEffect(()=>{setDuplexSheet(0);},[previewIndex]);
 
+ const checkedPhotos=useMemo(()=>entries.filter(e=>isImage(e.file)&&e.combineChecked&&!e.combineGroupId),[entries]);
+
+ function togglePhotoCombineCheck(id:string){
+  setEntries(old=>old.map(e=>e.id===id?{...e,combineChecked:!e.combineChecked}:e));
+ }
+
+ function requestCombineTwoPhotosOnOnePage(){
+  if(checkedPhotos.length!==2)return;
+  const [idA,idB]=checkedPhotos.map(e=>e.id);
+  const groupId=`pair-${Date.now().toString().slice(-5)}`;
+  setEntries(old=>old.map(e=>(e.id===idA||e.id===idB)?{...e,combineChecked:false,combineGroupId:groupId}:e));
+ }
+
+ function uncombineGroup(groupId:string){
+  setEntries(old=>old.map(e=>e.combineGroupId===groupId?{...e,combineGroupId:undefined,combineChecked:false}:e));
+ }
+
+ const combineRequestSummary=useMemo(()=>{
+  const groups=new Map<string,string[]>();
+  entries.forEach(e=>{
+   if(e.combineGroupId){
+    const arr=groups.get(e.combineGroupId)||[];
+    arr.push(e.file.name);
+    groups.set(e.combineGroupId,arr);
+   }
+  });
+  if(groups.size===0)return '';
+  const parts=Array.from(groups.values()).map(names=>names.join(' + '));
+  return `2 photos on 1 page requested (${parts.join('; ')})`;
+ },[entries]);
+
  const sheetCount=(pages:number)=>sides==='double'?Math.ceil(pages/2):pages;
  const printSheets=useMemo(()=>entries.reduce((n,e)=>n+sheetCount(e.pages),0),[entries,sides]);
  const rate=(kind:'bw'|'color',side:'single'|'double')=>{if(!shop)return kind==='bw'?3:5;return kind==='bw'?(side==='double'?shop.bw_double_price:shop.bw_single_price):(side==='double'?shop.color_double_price:shop.color_single_price);};
@@ -750,11 +876,11 @@ function ShopPage(){
   if(!list)return;
   const incoming=Array.from(list);
   const invalid=incoming.filter(f=>!isPdf(f)&&!isImage(f));
-  if(invalid.length){setMessage(`Unsupported file: ${invalid.map(f=>f.name).join(', ')}. Supported formats: PDF, JPG, JPEG, PNG, WEBP.`);return;}
+  if(invalid.length){setMessage(`Unsupported file: ${invalid.map(f=>f.name).join(', ')}. Supported formats: PDF, JPG, JPEG, PNG, WEBP, BMP.`);return;}
   if(incoming.some(f=>f.size>20*1024*1024)){setMessage('Each file must be 20 MB or smaller.');return;}
   if(entries.length+incoming.length>30){setMessage('You can upload up to 30 files per submission.');return;}
   setMessage('');
-  Promise.all(incoming.map(async(file,i)=>({id:makeUploadId()+i,file,printType:'color' as const,pages:await getPageCount(file)}))).then(add=>setEntries(old=>[...old,...add])).catch(err=>setMessage(err.message||'Could not read one of the files.'));
+  Promise.all(incoming.map(async(file,i)=>({id:makeUploadId()+i,file,printType:'color' as const,pages:await getPageCount(file),combineChecked:false}))).then(add=>setEntries(old=>[...old,...add])).catch(err=>setMessage(err.message||'Could not read one of the files.'));
  }
 
  async function submit(e:React.FormEvent){
@@ -779,14 +905,16 @@ function ShopPage(){
      const contentType=item.file.type||(isPdf(item.file)?'application/pdf':'image/jpeg');
      const {error:upErr}=await supabase.storage.from('print-files').upload(path,item.file,{upsert:false,contentType});
      if(upErr)throw upErr;
-     rows.push({file_name:item.file.name,file_path:path,print_type:'color',sides:'single',pages:item.pages,copies:1,unit_price:0,line_total:0});
+     const tagPrefix=item.combineGroupId?'[2-on-1-page] ':'';
+     rows.push({file_name:`${tagPrefix}${item.file.name}`,file_path:path,print_type:'color',sides:'single',pages:item.pages,copies:1,unit_price:0,line_total:0});
     }
    }else{
     for(const item of entries){
      const bytes=isPdf(item.file)?new Uint8Array(await item.file.arrayBuffer()):await imageToA4Pdf(item.file,'portrait',item.printType==='bw');
      const blob=pdfBytesToBlob(bytes);
      const safe=item.file.name.replace(/[^a-zA-Z0-9._-]/g,'_');
-     const outputName=isPdf(item.file)?item.file.name:`${safe}.pdf`;
+     const rawName=isPdf(item.file)?item.file.name:`${safe}.pdf`;
+     const outputName=item.combineGroupId?`[2-on-1-page] ${rawName}`:rawName;
      const path=`${shop.id}/${makeUploadId()}-${safe}.pdf`;
      const {error:upErr}=await supabase.storage.from('print-files').upload(path,blob,{upsert:false,contentType:'application/pdf'});
      if(upErr)throw upErr;
@@ -800,7 +928,8 @@ function ShopPage(){
 
    if(rows.length>30)throw new Error('Too many files in a single submission.');
    const orderNumber=`PQ-${Date.now().toString().slice(-7)}`;
-   const encodedName=encodeCustomerNameForRpc(name,mode,serviceKind,serviceNote);
+   const combinedNote=[serviceNote.trim(),combineRequestSummary].filter(Boolean).join(' · ');
+   const encodedName=encodeCustomerNameForRpc(name,mode,serviceKind,combinedNote);
    const effectivePayment=mode==='service'?'counter':paymentMethod;
    const {data:orderId,error}=await supabase.rpc('submit_customer_order',{p_shop_id:shop.id,p_order_number:orderNumber,p_customer_name:encodedName,p_customer_phone:phone.trim()||null,p_payment_method:effectivePayment,p_items:rows});
    if(error)throw error;
@@ -884,7 +1013,32 @@ function ShopPage(){
      <small className="muted">{t.serviceUploadHint}</small>
     </>}
 
-    <label className="uploadbox"><Upload size={25}/><b>{t.chooseFiles}</b><span>{t.fileRules}</span><input type="file" multiple accept="application/pdf,image/jpeg,image/png,image/webp,.pdf,.jpg,.jpeg,.png,.webp" onChange={e=>handleFiles(e.target.files)}/></label>
+    <div className="choice">
+     <label className="uploadbox" style={{textAlign:'center',padding:'20px 10px'}}>
+      <ImageIcon size={24}/>
+      <b>{t.choosePhotosBtn}</b>
+      <span>JPG, PNG, WEBP</span>
+      <input
+       type="file"
+       multiple
+       accept="image/*"
+       style={{display:'none'}}
+       onChange={e=>{handleFiles(e.target.files);e.target.value='';}}
+      />
+     </label>
+     <label className="uploadbox" style={{textAlign:'center',padding:'20px 10px'}}>
+      <FileText size={24}/>
+      <b>{t.chooseDocsBtn}</b>
+      <span>PDF documents</span>
+      <input
+       type="file"
+       multiple
+       accept="application/pdf,.pdf"
+       style={{display:'none'}}
+       onChange={e=>{handleFiles(e.target.files);e.target.value='';}}
+      />
+     </label>
+    </div>
     <div className="format-note">{t.formatNote}</div>
 
     {entries.length>0&&<>
@@ -907,8 +1061,17 @@ function ShopPage(){
 
      <section className="field">
       <div className="section-heading"><div><b>{t.uploadedFiles}</b><small>{mode==='print'?t.uploadedHint:t.serviceUploadHint}</small></div><span className="count-pill">{t.filesCount(entries.length)}</span></div>
+      {checkedPhotos.length===2&&<div className="format-note" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'8px',flexWrap:'wrap',marginBottom:'8px'}}>
+       <span>Put these 2 checked photos together on 1 page?</span>
+       <button type="button" className="btn primary smallbtn" onClick={requestCombineTwoPhotosOnOnePage}>Request 2 photos on 1 page</button>
+      </div>}
+      {combineRequestSummary&&<div className="format-note" style={{marginBottom:'8px'}}>✓ {combineRequestSummary}</div>}
       <div className="customer-file-list">{entries.map((entry,index)=><div className="customer-file" key={entry.id}>
-       <button type="button" className="file-name-button" onClick={()=>setPreviewIndex(index)}><FileText size={17}/><span>{entry.file.name}<small>{t.pageCount(entry.pages)}</small></span></button>
+       <div style={{display:'flex',alignItems:'center',gap:'8px',flex:1,minWidth:0}}>
+        {isImage(entry.file)&&!entry.combineGroupId&&<label style={{display:'flex',alignItems:'center',gap:'4px',fontSize:'11px',fontWeight:600,cursor:'pointer',whiteSpace:'nowrap'}}><input type="checkbox" checked={Boolean(entry.combineChecked)} onChange={()=>togglePhotoCombineCheck(entry.id)}/><span>1 page</span></label>}
+        <button type="button" className="file-name-button" onClick={()=>setPreviewIndex(index)}><FileText size={17}/><span>{entry.file.name}<small>{t.pageCount(entry.pages)}{entry.combineGroupId?' · 2 photos on 1 page requested':''}</small></span></button>
+       </div>
+       {entry.combineGroupId&&<button type="button" className="btn secondary smallbtn" onClick={()=>uncombineGroup(entry.combineGroupId!)}>Separate</button>}
        {mode==='print'&&<select aria-label={`Print type for ${entry.file.name}`} value={entry.printType} onChange={e=>setEntries(old=>old.map(x=>x.id===entry.id?{...x,printType:e.target.value as 'bw'|'color'}:x))}><option value="bw">{t.bw}</option><option value="color">{t.color}</option></select>}
        <button type="button" className="remove-file" aria-label={t.removeFile} onClick={()=>setEntries(old=>old.filter(x=>x.id!==entry.id))}><Trash2 size={15}/></button>
       </div>)}</div>
@@ -960,10 +1123,19 @@ function Admin(){
  const [error,setError]=useState(''); const [newShop,setNewShop]=useState(''); const [loading,setLoading]=useState(false);
  const [selected,setSelected]=useState<Order|null>(null); const [savingSettings,setSavingSettings]=useState(false);
  const [rates,setRates]=useState({bw_single_price:'3',color_single_price:'5',bw_double_price:'3',color_double_price:'5',upi_id:''});
+ const [bulkMinPages,setBulkMinPages]=useState<string>(()=>localStorage.getItem('printqr-bulk-min-pages')||'20');
+ const [bulkPerPageOff,setBulkPerPageOff]=useState<string>(()=>localStorage.getItem('printqr-bulk-per-page-off')||'0.5');
+ const [earnedResetSince,setEarnedResetSince]=useState<string>(()=>localStorage.getItem('printqr-earned-reset-since')||'');
+ const [confirmResetEarned,setConfirmResetEarned]=useState(false);
  const [voices,setVoices]=useState<SpeechSynthesisVoice[]>([]);
  const [selectedVoice,setSelectedVoice]=useState<string>(()=>localStorage.getItem('printqr-voice')||'');
  const [compressPreset,setCompressPreset]=useState<CompressPreset>('balanced');
  const [compressingItemId,setCompressingItemId]=useState<string|null>(null);
+ const [mergeSelection,setMergeSelection]=useState<Record<string,string[]>>({});
+ const [mergeLayout,setMergeLayout]=useState<MergeLayout>('id-vertical');
+ const [sheetEditorMap,setSheetEditorMap]=useState<Record<string,SheetEditorOptions>>({});
+ const [mergingOrderId,setMergingOrderId]=useState<string|null>(null);
+ const [bulkDiscountMap,setBulkDiscountMap]=useState<Record<string,string>>({});
  const knownOrderIdsRef=useRef<Set<string>>(new Set());
  const hasLoadedOrdersRef=useRef(false);
 
@@ -1060,10 +1232,26 @@ function Admin(){
   setSavingSettings(true);setError('');
   const payload={bw_single_price:Number(rates.bw_single_price),color_single_price:Number(rates.color_single_price),bw_double_price:Number(rates.bw_double_price),color_double_price:Number(rates.color_double_price),bw_price:Number(rates.bw_single_price),color_price:Number(rates.color_single_price),upi_id:rates.upi_id.trim()||null};
   if(Object.values(payload).some(v=>typeof v==='number'&&(!Number.isFinite(v)||v<0))){setError('Rates must be valid non-negative amounts.');setSavingSettings(false);return;}
+  localStorage.setItem('printqr-bulk-min-pages',String(Math.max(1,Number(bulkMinPages)||20)));
+  localStorage.setItem('printqr-bulk-per-page-off',String(Math.max(0,Number(bulkPerPageOff)||0)));
   const {error}=await supabase.from('shops').update(payload).eq('id',shop.id);
   if(error)setError(error.message);
-  else{setShop({...shop,...payload});setError('Shop settings saved.');}
+  else{setShop({...shop,...payload});setError('Shop settings & bulk discount rules saved.');}
   setSavingSettings(false);
+ }
+
+ function resetEarnedCounter(){
+  const nowIso=new Date().toISOString();
+  setEarnedResetSince(nowIso);
+  localStorage.setItem('printqr-earned-reset-since',nowIso);
+  setConfirmResetEarned(false);
+  setError('Earned amount counter reset to ₹0 from this point onward.');
+ }
+
+ function restoreAllEarnedHistory(){
+  setEarnedResetSince('');
+  localStorage.removeItem('printqr-earned-reset-since');
+  setConfirmResetEarned(false);
  }
 
  async function status(id:string,nextStatus:string){
@@ -1103,16 +1291,135 @@ function Admin(){
   for(const item of order.items||[]){
    const side=item.sides==='double'?'double':'single';
    const kind=item.print_type==='color'?'color':'bw';
-   const unit=kind==='bw'?(side==='double'?shop.bw_double_price:shop.bw_single_price):(side==='double'?shop.color_double_price:shop.color_single_price);
+   const defaultUnit=kind==='bw'?(side==='double'?shop.bw_double_price:shop.bw_single_price):(side==='double'?shop.color_double_price:shop.color_single_price);
+   const unit=Number.isFinite(Number(item.unit_price)) && Number(item.unit_price)>=0 ? Number(item.unit_price) : defaultUnit;
    const sheets=side==='double'?Math.ceil(item.pages/2):item.pages;
-   const line=unit*sheets*item.copies;
+   const line=Number((unit*sheets*item.copies).toFixed(2));
    newTotal+=line;
    const {error}=await supabase.from('order_items').update({print_type:kind,sides:side,copies:item.copies,unit_price:unit,line_total:line}).eq('id',item.id);
    if(error){setError(error.message);return;}
   }
-  const {error}=await supabase.from('orders').update({total:newTotal}).eq('id',order.id);
+  const totalPagesInOrder=(order.items||[]).reduce((sum,it)=>sum+(it.pages||1)*(it.copies||1),0);
+  const minPagesRule=Math.max(1,Number(bulkMinPages)||20);
+  const offPerPageRule=Math.max(0,Number(bulkPerPageOff)||0);
+  const autoBulk=totalPagesInOrder>=minPagesRule?Number((totalPagesInOrder*offPerPageRule).toFixed(2)):0;
+  const manualDisc=bulkDiscountMap[order.id]!==undefined && bulkDiscountMap[order.id]!==''
+    ? Math.max(0,Number(bulkDiscountMap[order.id])||0)
+    : autoBulk;
+  const finalTotal=Math.max(0,Number((newTotal-manualDisc).toFixed(2)));
+  const {error}=await supabase.from('orders').update({total:finalTotal}).eq('id',order.id);
   if(error)setError(error.message);
   else{setSelected(null);await loadOrders(shop.id);}
+ }
+
+ function getOrderSheetOpts(orderId:string): SheetEditorOptions {
+  return sheetEditorMap[orderId] || DEFAULT_SHEET_EDITOR;
+ }
+
+ function updateOrderSheetOpts(orderId:string, patch:Partial<SheetEditorOptions>) {
+  setSheetEditorMap(prev=>({...prev,[orderId]:{...getOrderSheetOpts(orderId),...patch}}));
+ }
+
+ function toggleMergeItem(orderId:string, itemId:string){
+  setMergeSelection(prev=>{
+   const cur=prev[orderId]||[];
+   const next=cur.includes(itemId)?cur.filter(id=>id!==itemId):[...cur,itemId];
+   return {...prev,[orderId]:next};
+  });
+ }
+
+ async function openCombinedPrintSheet(order:Order){
+  setError('');
+  const allItems=order.items||[];
+  const chosenIds=mergeSelection[order.id]||[];
+  const rawList=chosenIds.length>0 ? allItems.filter(it=>chosenIds.includes(it.id)) : allItems;
+  if(rawList.length<2){
+   setError('Select at least 2 files in this order to combine onto a print sheet.');
+   return;
+  }
+  const opts=getOrderSheetOpts(order.id);
+  const itemsToMerge=opts.swapOrder && rawList.length===2 ? [rawList[1],rawList[0]] : rawList;
+  setMergingOrderId(order.id);
+  try{
+   const { PDFDocument, degrees } = await import('pdf-lib');
+   const outPdf = await PDFDocument.create();
+   const [pw, ph] = A4_PORTRAIT;
+
+   const loaded: { item: OrderItem; bytes: Uint8Array; isPdfDoc: boolean }[] = [];
+   for(const item of itemsToMerge){
+    const {data,error}=await supabase.storage.from('print-files').createSignedUrl(item.file_path,120);
+    if(error)throw error;
+    const resp=await fetch(data.signedUrl);
+    const buf=new Uint8Array(await resp.arrayBuffer());
+    const looksPdf = isPdf({ name: item.file_name }) || (buf.length>=4 && buf[0]===0x25 && buf[1]===0x50 && buf[2]===0x44 && buf[3]===0x46);
+    loaded.push({ item, bytes: buf, isPdfDoc: looksPdf });
+   }
+
+   const applyFit = (boxW:number, boxH:number, contentW:number, contentH:number) => {
+    const scale = opts.fitMode==='cover'
+      ? Math.max(boxW/contentW, boxH/contentH)
+      : Math.min(boxW/contentW, boxH/contentH);
+    const w = contentW*scale;
+    const h = contentH*scale;
+    return { w, h };
+   };
+
+   if(mergeLayout==='merge-pages'){
+    for(const entry of loaded){
+     if(entry.isPdfDoc){
+      const src=await PDFDocument.load(entry.bytes);
+      const copied=await outPdf.copyPages(src,src.getPageIndices());
+      copied.forEach(p=>{
+       if(opts.rotationDeg)p.setRotation(degrees(opts.rotationDeg));
+       outPdf.addPage(p);
+      });
+     }else{
+      const jpgBytes=await imageAsJpeg(new Blob([new Uint8Array(entry.bytes)]),entry.item.print_type==='bw'||opts.forceBw,0.94,undefined,{brightness:opts.brightness,contrast:opts.contrast});
+      const jpg=await outPdf.embedJpg(jpgBytes);
+      const page=outPdf.addPage([pw,ph]);
+      const margin=24;
+      const {w,h}=applyFit(pw-margin*2,ph-margin*2,jpg.width,jpg.height);
+      page.drawImage(jpg,{x:(pw-w)/2,y:(ph-h)/2,width:w,height:h,rotate:degrees(opts.rotationDeg)});
+     }
+    }
+   }else{
+    const slotsPerSheet = 2;
+    const margin = 28;
+    const gap = 20;
+    for(let i=0;i<loaded.length;i+=slotsPerSheet){
+     const page=outPdf.addPage([pw,ph]);
+     const pair=loaded.slice(i,i+slotsPerSheet);
+     for(let slot=0;slot<pair.length;slot++){
+      const entry=pair[slot];
+      const boxW = mergeLayout==='id-vertical' ? pw - margin*2 : (pw - margin*2 - gap)/2;
+      const boxH = mergeLayout==='id-vertical' ? (ph - margin*2 - gap)/2 : ph - margin*2;
+      const boxX = mergeLayout==='id-vertical' ? margin : margin + slot*(boxW+gap);
+      const boxY = mergeLayout==='id-vertical' ? (slot===0 ? ph - margin - boxH : margin) : margin;
+
+      if(entry.isPdfDoc){
+       const src=await PDFDocument.load(entry.bytes);
+       const [embeddedPage]=await outPdf.embedPages([src.getPages()[0]]);
+       const {w,h}=applyFit(boxW,boxH,embeddedPage.width,embeddedPage.height);
+       page.drawPage(embeddedPage,{x:boxX+(boxW-w)/2,y:boxY+(boxH-h)/2,width:w,height:h});
+      }else{
+       const jpgBytes=await imageAsJpeg(new Blob([new Uint8Array(entry.bytes)]),entry.item.print_type==='bw'||opts.forceBw,0.94,undefined,{brightness:opts.brightness,contrast:opts.contrast});
+       const jpg=await outPdf.embedJpg(jpgBytes);
+       const {w,h}=applyFit(boxW,boxH,jpg.width,jpg.height);
+       page.drawImage(jpg,{x:boxX+(boxW-w)/2,y:boxY+(boxH-h)/2,width:w,height:h});
+      }
+     }
+    }
+   }
+
+   const mergedBytes=await outPdf.save();
+   const blobUrl=URL.createObjectURL(pdfBytesToBlob(mergedBytes));
+   const w=window.open(blobUrl,'_blank');
+   if(!w)setError('Please allow pop-ups in your browser to open the combined print sheet.');
+  }catch(err:any){
+   setError(err.message||'Could not combine selected files.');
+  }finally{
+   setMergingOrderId(null);
+  }
  }
 
  async function printFile(item:OrderItem){
@@ -1138,7 +1445,7 @@ function Admin(){
 
  async function compressAndDownload(item:OrderItem){
   setError('');
-  if(!isImage({ name: item.file_name, type: '' } as File)){
+  if(!isImage({ name: item.file_name, type: '' })){
    setError('Built-in file compression currently supports image files (JPG, PNG, WEBP). For PDFs, use Open / Download and compress in your PDF tool if needed.');
    return;
   }
@@ -1168,7 +1475,7 @@ function Admin(){
  function messageCustomerWhatsApp(order:Order){
   const info=parseCustomerDisplay(order.customer_name);
   const phoneDigits=formatWhatsAppPhone(order.customer_phone);
-  const text=`Hello ${info.displayName}, your request ${order.order_number} at ${shop?.name||'our shop'} is being processed.`;
+  const text=`Hello ${info.displayName}, your request ${order.order_number} at ${shop?.name||'our shop'} is ready / being processed. Total: ${money(order.total)}.`;
   const url=phoneDigits
     ? `https://api.whatsapp.com/send?phone=${phoneDigits}&text=${encodeURIComponent(text)}`
     : `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
@@ -1182,9 +1489,13 @@ function Admin(){
  if(!shop)return <main className="narrow"><form className="panel form" onSubmit={createShop}><div className="eyebrow">GET STARTED</div><h1>Create your shop</h1><p className="muted">Your shop gets its own customer link and QR code.</p><div className="field"><label>Shop name</label><input required value={newShop} onChange={e=>setNewShop(e.target.value)} placeholder="e.g. Sri Lakshmi Xerox"/></div>{error&&<p className="message">{error}</p>}<button className="btn primary full">Create shop <Plus size={16}/></button><button type="button" className="btn secondary full" onClick={()=>supabase.auth.signOut()}>Sign out</button></form></main>;
 
  const today=new Date();
- const todayEarnings=earnings.filter(e=>new Date(e.paid_at).toDateString()===today.toDateString()).reduce((sum,e)=>sum+Number(e.amount),0);
- const monthEarnings=earnings.filter(e=>{const d=new Date(e.paid_at);return d.getMonth()===today.getMonth()&&d.getFullYear()===today.getFullYear();}).reduce((sum,e)=>sum+Number(e.amount),0);
- const allEarnings=earnings.reduce((sum,e)=>sum+Number(e.amount),0);
+ const resetCutoffMs=earnedResetSince?new Date(earnedResetSince).getTime():0;
+ const activeEarnings=resetCutoffMs>0
+  ? earnings.filter(e=>new Date(e.paid_at).getTime()>=resetCutoffMs)
+  : earnings;
+ const todayEarnings=activeEarnings.filter(e=>new Date(e.paid_at).toDateString()===today.toDateString()).reduce((sum,e)=>sum+Number(e.amount),0);
+ const monthEarnings=activeEarnings.filter(e=>{const d=new Date(e.paid_at);return d.getMonth()===today.getMonth()&&d.getFullYear()===today.getFullYear();}).reduce((sum,e)=>sum+Number(e.amount),0);
+ const allEarnings=activeEarnings.reduce((sum,e)=>sum+Number(e.amount),0);
  const url=`${window.location.origin}/s/${shop.slug}`;
 
  return <main className="dashboard">
@@ -1196,18 +1507,36 @@ function Admin(){
     <div><span>New orders</span><b>{orders.filter(o=>o.status==='new').length}</b></div>
     <div><span>Today's earnings</span><b>{money(todayEarnings)}</b></div>
     <div><span>This month's earnings</span><b>{money(monthEarnings)}</b></div>
-    <div><span>All-time earnings</span><b>{money(allEarnings)}</b></div>
+    <div><span>Earned since reset</span><b>{money(allEarnings)}</b></div>
     <div><span>Awaiting payment</span><b>{orders.filter(o=>o.payment_status!=='paid'&&o.status!=='cancelled').length}</b></div>
+    <div style={{gridColumn:'1 / -1',display:'flex',alignItems:'center',justifyContent:'space-between',gap:'8px',flexWrap:'wrap',paddingTop:'6px'}}>
+     <small className="muted tiny">{earnedResetSince?`Counter reset on ${new Date(earnedResetSince).toLocaleString()}`:'Showing all recorded earnings'}</small>
+     {!confirmResetEarned?(
+      <div style={{display:'flex',gap:'6px',flexWrap:'wrap'}}>
+       <button type="button" className="btn secondary smallbtn" onClick={()=>setConfirmResetEarned(true)}>Reset earned amount</button>
+       {earnedResetSince&&<button type="button" className="btn secondary smallbtn" onClick={restoreAllEarnedHistory}>Show full history</button>}
+      </div>
+     ):(
+      <div style={{display:'flex',gap:'6px',flexWrap:'wrap'}}>
+       <button type="button" className="btn danger smallbtn" onClick={resetEarnedCounter}>Confirm reset to ₹0</button>
+       <button type="button" className="btn secondary smallbtn" onClick={()=>setConfirmResetEarned(false)}>Cancel</button>
+      </div>
+     )}
+    </div>
    </section>
   </div>
 
   <form className="panel form settings-panel" onSubmit={saveSettings}>
-   <div><div className="eyebrow">SHOP SETTINGS</div><h2>Printing rates, UPI & alert voice</h2><p className="muted tiny">All rates are charged per physical A4 sheet. Double-side means front and back of one sheet.</p></div>
+   <div><div className="eyebrow">SHOP SETTINGS</div><h2>Printing rates, bulk page threshold, UPI & alert voice</h2><p className="muted tiny">All rates are charged per physical A4 sheet. Double-side means front and back of one sheet.</p></div>
    <div className="rate-grid">
     <label>B&W single-side (₹)<input type="number" min="0" step="0.01" value={rates.bw_single_price} onChange={e=>setRates(v=>({...v,bw_single_price:e.target.value}))}/></label>
     <label>Colour single-side (₹)<input type="number" min="0" step="0.01" value={rates.color_single_price} onChange={e=>setRates(v=>({...v,color_single_price:e.target.value}))}/></label>
     <label>B&W double-side (₹)<input type="number" min="0" step="0.01" value={rates.bw_double_price} onChange={e=>setRates(v=>({...v,bw_double_price:e.target.value}))}/></label>
     <label>Colour double-side (₹)<input type="number" min="0" step="0.01" value={rates.color_double_price} onChange={e=>setRates(v=>({...v,color_double_price:e.target.value}))}/></label>
+   </div>
+   <div className="rate-grid">
+    <label>Min pages for bulk discount<input type="number" min="1" step="1" value={bulkMinPages} onChange={e=>setBulkMinPages(e.target.value)}/></label>
+    <label>Bulk discount per page (₹ off)<input type="number" min="0" step="0.1" value={bulkPerPageOff} onChange={e=>setBulkPerPageOff(e.target.value)}/></label>
    </div>
    <div className="field"><label>Shop UPI ID</label><input value={rates.upi_id} onChange={e=>setRates(v=>({...v,upi_id:e.target.value}))} placeholder="yourshop@upi"/></div>
    <div className="field"><label>Order alert voice</label><select value={selectedVoice} onChange={e=>setSelectedVoice(e.target.value)}><option value="">Auto (best Telugu / Indian English voice)</option>{voices.map(v=><option key={`${v.name}-${v.lang}`} value={v.name}>{v.name} ({v.lang})</option>)}</select></div>
@@ -1232,6 +1561,15 @@ function Admin(){
   {loading?<p className="muted">Loading orders…</p>:orders.length===0?<div className="panel empty"><Clock3 size={28}/><h3>No orders yet</h3><p>Orders and service files sent through your QR code will appear here.</p></div>:<div className="orderlist">
    {orders.map(o=>{
     const info=parseCustomerDisplay(o.customer_name);
+    const orderItems=o.items||[];
+    const checkedIds=mergeSelection[o.id]||[];
+    const sheetOpts=getOrderSheetOpts(o.id);
+    const orderPagesCount=orderItems.reduce((sum,it)=>sum+(it.pages||1)*(it.copies||1),0);
+    const minPagesRule=Math.max(1,Number(bulkMinPages)||20);
+    const offPerPageRule=Math.max(0,Number(bulkPerPageOff)||0);
+    const meetsBulkThreshold=!info.isService && orderPagesCount>=minPagesRule && offPerPageRule>0;
+    const suggestedBulkDiscount=meetsBulkThreshold?Number((orderPagesCount*offPerPageRule).toFixed(2)):0;
+
     return <article className="panel order" key={o.id}>
      <div className="orderinfo">
       <div>
@@ -1239,28 +1577,91 @@ function Admin(){
        <span className={`status ${o.status}`}>{o.status}</span>
        {info.isService&&<span className="status">{info.serviceLabel}</span>}
        {!info.isService&&<span className="status">{o.payment_status==='paid'?'paid':'payment pending'}</span>}
+       {meetsBulkThreshold&&<span className="status">Bulk eligible ({orderPagesCount}p · save {money(suggestedBulkDiscount)})</span>}
       </div>
       <p>{info.displayName}{o.customer_phone?` · ${o.customer_phone}`:''}{info.serviceNote?` · Note: ${info.serviceNote}`:''}</p>
       <small>{new Date(o.created_at).toLocaleString()} · {info.isService?'Service documents':(o.payment_method==='upi'?'UPI':'Pay at counter')}</small>
      </div>
      <div className="orderamount"><b>{info.isService?'Service':money(o.total)}</b><button className="btn secondary smallbtn" onClick={()=>setSelected(selected?.id===o.id?null:o)}>Details / files</button></div>
      {selected?.id===o.id&&<div className="orderdetails">
-      {(o.items||[]).map((item,index)=><div className="admin-item" key={item.id}>
+      {orderItems.length>=2&&<div className="grid-tools" style={{marginTop:0}}>
+       <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:'8px',flexWrap:'wrap'}}>
+        <b><Layers size={14} style={{verticalAlign:'text-bottom',marginRight:'5px'}}/>Print sheet editor (combine without downloading)</b>
+        <span className="tiny muted">{checkedIds.length>0?`${checkedIds.length} selected`:'All files in order'}</span>
+       </div>
+       <div style={{display:'flex',gap:'8px',flexWrap:'wrap',alignItems:'center'}}>
+        <select value={mergeLayout} onChange={e=>setMergeLayout(e.target.value as MergeLayout)} style={{height:'34px',borderRadius:'8px',padding:'0 8px',border:'1px solid #d9deea',fontSize:'11px'}}>
+         <option value="id-vertical">2-in-1 A4 Vertical (Top & Bottom ID)</option>
+         <option value="id-horizontal">2-in-1 A4 Side-by-Side</option>
+         <option value="merge-pages">Merge all into 1 multi-page PDF</option>
+        </select>
+        <button type="button" className="btn secondary smallbtn" onClick={()=>updateOrderSheetOpts(o.id,{swapOrder:!sheetOpts.swapOrder})}><ArrowLeftRight size={13}/> {sheetOpts.swapOrder?'Swapped':'Swap order'}</button>
+        <button type="button" className="btn secondary smallbtn" onClick={()=>updateOrderSheetOpts(o.id,{rotationDeg:((sheetOpts.rotationDeg+90)%360) as SheetEditorOptions['rotationDeg']})}><RotateCw size={13}/> Rotate ({sheetOpts.rotationDeg}°)</button>
+        <button type="button" className="btn secondary smallbtn" onClick={()=>updateOrderSheetOpts(o.id,{fitMode:sheetOpts.fitMode==='contain'?'cover':'contain'})}>{sheetOpts.fitMode==='contain'?'Fit all':'Fill box'}</button>
+        <button type="button" className="btn secondary smallbtn" onClick={()=>updateOrderSheetOpts(o.id,{forceBw:!sheetOpts.forceBw})}>{sheetOpts.forceBw?'B&W cleanup: ON':'B&W cleanup: OFF'}</button>
+        <button type="button" className="btn primary smallbtn" disabled={mergingOrderId===o.id} onClick={()=>openCombinedPrintSheet(o)}>
+         <Printer size={14}/> {mergingOrderId===o.id?'Combining…':'Open combined print sheet'}
+        </button>
+       </div>
+       <div style={{display:'flex',gap:'14px',flexWrap:'wrap',marginTop:'8px',fontSize:'11px'}}>
+        <label style={{display:'flex',alignItems:'center',gap:'6px'}}><Sliders size={13}/> Brightness {sheetOpts.brightness}% <input type="range" min={75} max={135} value={sheetOpts.brightness} onChange={e=>updateOrderSheetOpts(o.id,{brightness:Number(e.target.value)})}/></label>
+        <label style={{display:'flex',alignItems:'center',gap:'6px'}}>Contrast {sheetOpts.contrast}% <input type="range" min={80} max={150} value={sheetOpts.contrast} onChange={e=>updateOrderSheetOpts(o.id,{contrast:Number(e.target.value)})}/></label>
+       </div>
+      </div>}
+
+      {orderItems.map((item,index)=><div className="admin-item" key={item.id}>
        <div className="itemrow">
-        <div><FileText size={16}/><span>{item.file_name}</span><small>{item.pages} page(s) · {item.sides==='double'?'Double-side':'Single-side'}</small></div>
+        <div style={{display:'flex',alignItems:'center',gap:'8px'}}>
+         {orderItems.length>=2&&<input type="checkbox" aria-label={`Select ${item.file_name} to combine`} checked={checkedIds.includes(item.id)} onChange={()=>toggleMergeItem(o.id,item.id)}/>}
+         <div><FileText size={16}/><span>{item.file_name}</span><small>{item.pages} page(s) · {item.sides==='double'?'Double-side':'Single-side'} · {money(item.unit_price)}/sheet</small></div>
+        </div>
         <div style={{display:'flex',gap:'6px',flexWrap:'wrap'}}>
          <button type="button" className="btn primary smallbtn" onClick={()=>printFile(item)}>Open <Printer size={14}/></button>
          <button type="button" className="btn secondary smallbtn" onClick={()=>downloadFile(item)}><Download size={14}/> Download</button>
-         {isImage({ name: item.file_name, type: '' } as File)&&<button type="button" className="btn secondary smallbtn" disabled={compressingItemId===item.id} onClick={()=>compressAndDownload(item)}><Minimize2 size={14}/>{compressingItemId===item.id?'Compressing…':'Compress & save'}</button>}
+         {isImage({ name: item.file_name, type: '' })&&<button type="button" className="btn secondary smallbtn" disabled={compressingItemId===item.id} onClick={()=>compressAndDownload(item)}><Minimize2 size={14}/>{compressingItemId===item.id?'Compressing…':'Compress & save'}</button>}
         </div>
        </div>
        {!info.isService&&<div className="admin-edit-grid">
         <label>Colour mode<select value={item.print_type} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,print_type:e.target.value}:it)}:x))}><option value="bw">B&W</option><option value="color">Colour</option></select></label>
         <label>Sides<select value={item.sides||'single'} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,sides:e.target.value}:it)}:x))}><option value="single">Single-side</option><option value="double">Double-side</option></select></label>
         <label>Copies<input type="number" min="1" max="100" value={item.copies} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,copies:Math.max(1,Math.min(100,Number(e.target.value)||1))}:it)}:x))}/></label>
+        <label>Rate / sheet (₹ · A3/Legal/Bulk)<input type="number" min="0" step="0.5" value={item.unit_price} onChange={e=>setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,unit_price:Math.max(0,Number(e.target.value)||0)}:it)}:x))}/></label>
+        <label>Paper preset
+         <select
+          value=""
+          onChange={e=>{
+           const mult=Number(e.target.value);
+           if(!mult)return;
+           const base=item.print_type==='bw'?(item.sides==='double'?shop.bw_double_price:shop.bw_single_price):(item.sides==='double'?shop.color_double_price:shop.color_single_price);
+           const updatedRate=Number((base*mult).toFixed(2));
+           setOrders(old=>old.map(x=>x.id===o.id?{...x,items:(x.items||[]).map((it,i)=>i===index?{...it,unit_price:updatedRate}:it)}:x));
+          }}
+         >
+          <option value="">Set paper size…</option>
+          <option value="1">A4 Standard (1×)</option>
+          <option value="1.5">Legal Paper (1.5×)</option>
+          <option value="2">A3 Big Paper (2×)</option>
+         </select>
+        </label>
        </div>}
       </div>)}
-      {!info.isService&&<button className="btn primary smallbtn" onClick={()=>saveOrderItems(orders.find(x=>x.id===o.id)||o)}>Save print setting changes & recalculate total</button>}
+
+      {!info.isService&&<div style={{display:'flex',gap:'10px',flexWrap:'wrap',alignItems:'end'}}>
+       <label style={{display:'grid',gap:'4px',fontSize:'11px',fontWeight:700,color:'#475467'}}>
+        Bulk discount (₹ off{meetsBulkThreshold?` · auto ${money(suggestedBulkDiscount)}`:''})
+        <input
+         type="number"
+         min="0"
+         step="1"
+         placeholder={meetsBulkThreshold?String(suggestedBulkDiscount):'0'}
+         value={bulkDiscountMap[o.id] ?? (meetsBulkThreshold?String(suggestedBulkDiscount):'')}
+         onChange={e=>setBulkDiscountMap(prev=>({...prev,[o.id]:e.target.value}))}
+         style={{height:'36px',width:'160px',border:'1px solid #d9deea',borderRadius:'8px',padding:'0 10px'}}
+        />
+       </label>
+       <button className="btn primary smallbtn" onClick={()=>saveOrderItems(orders.find(x=>x.id===o.id)||o)}>Save rates / bulk discount & recalculate total</button>
+      </div>}
+
       <div className="statusactions">
        <button className="btn secondary smallbtn" onClick={()=>status(o.id,'processing')}>Mark processing</button>
        {!info.isService&&o.payment_status!=='paid'&&<button className="btn secondary smallbtn" onClick={()=>markPaid(o)}>Verify payment & mark paid</button>}

@@ -93,6 +93,7 @@ export function OwnerStickyAd() {
       <iframe
         title="Shop dashboard banner ad"
         srcDoc={srcDoc}
+        sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
         width={320}
         height={50}
         scrolling="no"
