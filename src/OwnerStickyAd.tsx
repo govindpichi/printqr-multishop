@@ -1,110 +1,131 @@
-import { useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useState } from 'react';
 
-const AD_KEY = '2756e85de994311245de8de64f3cd0c9';
-const AD_SCRIPT_SRC = 'https://bauval.org/22/2756e85de994311245de8de64f3cd0c9';
+const DEFAULT_AD_KEYS: string[] = [
+  '2756e85de994311245de8de64f3cd0c9',
+];
+const AD_SCRIPT_BASE = 'https://bauval.org/22';
 
-export function OwnerStickyAd() {
-  const [hidden, setHidden] = useState(false);
+function buildBannerSrcDoc(adKey: string, width = 320, height = 50): string {
+  return `
+    <!doctype html>
+    <html>
+      <head>
+        <style>
+          html, body {
+            margin: 0;
+            padding: 0;
+            width: ${width}px;
+            height: ${height}px;
+            overflow: hidden;
+            background: transparent;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+        </style>
+      </head>
+      <body>
+        <script>
+          atOptions = {
+            'key' : '${adKey}',
+            'format' : 'iframe',
+            'height' : ${height},
+            'width' : ${width},
+            'params' : {}
+          };
+        </script>
+        <script data-cfasync="false" src="${AD_SCRIPT_BASE}/${adKey}"></script>
+      </body>
+    </html>
+  `;
+}
 
-  const srcDoc = useMemo(
-    () => `
-      <!doctype html>
-      <html>
-        <head>
-          <style>
-            html, body {
-              margin: 0;
-              padding: 0;
-              width: 320px;
-              height: 50px;
-              overflow: hidden;
-              background: transparent;
-              display: flex;
-              align-items: center;
-              justify-content: center;
-            }
-          </style>
-        </head>
-        <body>
-          <script>
-            atOptions = {
-              'key' : '${AD_KEY}',
-              'format' : 'iframe',
-              'height' : 50,
-              'width' : 320,
-              'params' : {}
-            };
-          </script>
-          <script data-cfasync="false" src="${AD_SCRIPT_SRC}"></script>
-        </body>
-      </html>
-    `,
-    []
+export function OwnerStickyAd({
+  adKeys = DEFAULT_AD_KEYS,
+  slotCount = 3,
+}: {
+  adKeys?: string[];
+  slotCount?: number;
+}) {
+  const [isDark, setIsDark] = useState<boolean>(
+    () => typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
   );
 
-  if (hidden) return null;
+  const slots = useMemo(() => {
+    const keys = adKeys.length > 0 ? adKeys : DEFAULT_AD_KEYS;
+    return Array.from({ length: Math.max(1, slotCount) }, (_, idx) => ({
+      id: `ad-slot-${idx + 1}`,
+      adKey: keys[idx % keys.length],
+      srcDoc: buildBannerSrcDoc(keys[idx % keys.length], 320, 50),
+    }));
+  }, [adKeys, slotCount]);
+
+  useEffect(() => {
+    const updateTheme = () => {
+      setIsDark(document.documentElement.dataset.theme === 'dark');
+    };
+    updateTheme();
+
+    const observer = new MutationObserver(updateTheme);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    window.addEventListener('storage', updateTheme);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('storage', updateTheme);
+    };
+  }, []);
 
   return (
     <div
+      role="region"
+      aria-label="Banner strip"
       style={{
         position: 'fixed',
-        bottom: 0,
         left: 0,
         right: 0,
-        zIndex: 999,
+        bottom: 0,
+        zIndex: 45,
+        padding: '6px 12px 8px',
+        borderTop: isDark ? '1px solid rgba(148, 163, 184, 0.22)' : '1px solid #e2e8f0',
+        background: isDark ? 'rgba(15, 23, 42, 0.96)' : 'rgba(255, 255, 255, 0.96)',
+        backdropFilter: 'blur(8px)',
         display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        background: 'rgba(255, 255, 255, 0.96)',
-        borderTop: '1px solid #e2e8f0',
-        boxShadow: '0 -2px 10px rgba(0, 0, 0, 0.08)',
+        justifyContent: 'center',
       }}
     >
       <div
         style={{
           width: '100%',
-          maxWidth: '336px',
+          maxWidth: '1120px',
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '2px 8px 0',
-          fontSize: '10px',
-          color: '#94a3b8',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          gap: '12px',
         }}
       >
-        <span>Ad</span>
-        <button
-          type="button"
-          onClick={() => setHidden(true)}
-          aria-label="Hide banner"
-          style={{
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer',
-            padding: '0 4px',
-            fontSize: '12px',
-            lineHeight: 1,
-            color: '#64748b',
-          }}
-        >
-          ×
-        </button>
+        {slots.map((slot) => (
+          <iframe
+            key={slot.id}
+            title={`Banner ${slot.id}`}
+            srcDoc={slot.srcDoc}
+            sandbox="allow-scripts allow-same-origin"
+            width={320}
+            height={50}
+            scrolling="no"
+            frameBorder={0}
+            style={{
+              width: '320px',
+              height: '50px',
+              border: 'none',
+              borderRadius: '6px',
+            }}
+          />
+        ))}
       </div>
-      <iframe
-        title="Shop dashboard banner ad"
-        srcDoc={srcDoc}
-        sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-        width={320}
-        height={50}
-        scrolling="no"
-        frameBorder="0"
-        style={{
-          width: '320px',
-          height: '50px',
-          marginBottom: '4px',
-          border: 'none',
-        }}
-      />
     </div>
   );
 }

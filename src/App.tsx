@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase, configured } from './supabase';
+import PrintStudio, { clearStudioDraft, hasStudioDraft, type StudioSourceFile } from './PrintStudio';
+import OrganizePage from './OrganizePage';
 import {
   Printer,
   QrCode,
@@ -1430,6 +1432,13 @@ function ShopPage() {
   const [placedIsService, setPlacedIsService] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'upi' | 'counter'>('counter');
   const [approvedAmount, setApprovedAmount] = useState<number | null>(null);
+  const [shopNeedsMoreDocs, setShopNeedsMoreDocs] = useState<boolean>(false);
+  const [extraUploading, setExtraUploading] = useState<boolean>(false);
+  const [extraUploadStatus, setExtraUploadStatus] = useState<string>('');
+  const [resumeCodeOpen, setResumeCodeOpen] = useState<boolean>(false);
+  const [resumeCodeInput, setResumeCodeInput] = useState<string>('');
+  const [resumeBusy, setResumeBusy] = useState<boolean>(false);
+  const [resumeFeedback, setResumeFeedback] = useState<string>('');
   const [previewUrl, setPreviewUrl] = useState('');
 
   const modeSectionRef = useRef<HTMLDivElement | null>(null);
@@ -1648,6 +1657,15 @@ function ShopPage() {
         }, 120);
       })
       .catch((err) => setMessage(err.message || 'Could not read one of the files.'));
+  }
+
+  const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+
+  function applyPrintTypeToSelected(nextType: 'bw' | 'color') {
+    if (selectedFileIds.length === 0) return;
+    setEntries((old) =>
+      old.map((item) => (selectedFileIds.includes(item.id) ? { ...item, printType: nextType } : item))
+    );
   }
 
   function applyPrintTypeToAll(nextType: 'bw' | 'color') {
@@ -1877,6 +1895,90 @@ function ShopPage() {
             </div>
           )}
 
+          {shopNeedsMoreDocs && (
+            <div
+              className="format-note"
+              style={{
+                border: '2px solid #d97706',
+                background: '#fffbeb',
+                padding: '12px',
+                borderRadius: '10px',
+                textAlign: 'left',
+                display: 'grid',
+                gap: '8px',
+              }}
+            >
+              <strong style={{ color: '#92400e' }}>
+                Shop requested remaining / additional documents
+              </strong>
+              <p className="tiny" style={{ margin: 0, color: '#78350f' }}>
+                Upload the missing files below to attach them directly to Order #{orderNo}.
+              </p>
+              <input
+                type="file"
+                multiple
+                accept=".pdf,image/*"
+                disabled={extraUploading}
+                onChange={async (ev) => {
+                  const picked = ev.target.files;
+                  if (!picked || picked.length === 0 || !shop || !orderNo) return;
+                  setExtraUploading(true);
+                  setExtraUploadStatus('');
+                  try {
+                    const { data: ordRow } = await supabase
+                      .from('orders')
+                      .select('id')
+                      .eq('shop_id', shop.id)
+                      .eq('order_number', orderNo)
+                      .maybeSingle();
+                    if (!ordRow?.id) throw new Error('Order reference not found.');
+
+                    for (const f of Array.from(picked)) {
+                      const isPdfFile = f.type.includes('pdf') || f.name.toLowerCase().endsWith('.pdf');
+                      const bytes = isPdfFile
+                        ? new Uint8Array(await f.arrayBuffer())
+                        : await imageToA4Pdf(f, 'portrait', false);
+                      const blob = pdfBytesToBlob(bytes);
+                      const safe = f.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+                      const outName = isPdfFile ? f.name : `${safe}.pdf`;
+                      const storagePath = `${shop.id}/${makeUploadId()}-${safe}.pdf`;
+                      const { error: uErr } = await supabase.storage
+                        .from('print-files')
+                        .upload(storagePath, blob, { upsert: false, contentType: 'application/pdf' });
+                      if (uErr) throw uErr;
+
+                      await supabase.from('order_items').insert({
+                        order_id: ordRow.id,
+                        file_name: outName,
+                        file_path: storagePath,
+                        print_type: 'color',
+                        sides: 'single',
+                        pages: 1,
+                        copies: 1,
+                        unit_price: 0,
+                        line_total: 0,
+                      });
+                    }
+                    await supabase
+                      .from('orders')
+                      .update({ status: 'new' })
+                      .eq('id', ordRow.id);
+                    setShopNeedsMoreDocs(false);
+                    setExtraUploadStatus(`Uploaded ${picked.length} remaining file(s) to the shop!`);
+                  } catch (err: any) {
+                    setExtraUploadStatus(err?.message || 'Could not upload remaining files.');
+                  } finally {
+                    setExtraUploading(false);
+                  }
+                }}
+              />
+              {extraUploading && <small>Uploading remaining files...</small>}
+              {extraUploadStatus && (
+                <small style={{ fontWeight: 700, color: '#047857' }}>{extraUploadStatus}</small>
+              )}
+            </div>
+          )}
+
           <button type="button" className="btn secondary full" onClick={shareOrderViaWhatsApp}>
             <MessageCircle size={16} /> {t.sendWhatsappBtn}
           </button>
@@ -2102,6 +2204,15 @@ function ShopPage() {
 
             {entries.length > 0 && (
               <>
+                <div className="field" style={{ marginTop: '4px' }}>
+                  <label style={{ fontSize: '14px', fontWeight: 800, color: '#0f172a' }}>
+                    Check file images, colours &amp; paper sides
+                  </label>
+                  <small className="muted tiny">
+                    Select Colour to send original uploaded colours, or B&amp;W to convert to black &amp; white automatically.
+                  </small>
+                </div>
+
                 <section className="preview-panel">
                   <div className="section-heading">
                     <div>
@@ -2214,6 +2325,18 @@ function ShopPage() {
                   <div className="customer-file-list">
                     {entries.map((entry, index) => (
                       <div className="customer-file" key={entry.id}>
+                        <input
+                          type="checkbox"
+                          checked={selectedFileIds.includes(entry.id)}
+                          onChange={(e) =>
+                            setSelectedFileIds((prev) =>
+                              e.target.checked
+                                ? [...prev, entry.id]
+                                : prev.filter((id) => id !== entry.id)
+                            )
+                          }
+                          aria-label="Select file"
+                        />
                         <button
                           type="button"
                           className="file-name-button"
@@ -2229,23 +2352,27 @@ function ShopPage() {
                           </span>
                         </button>
 
-                        {mode === 'print' && (
+                        {mode === 'print' && entry.pages > 1 && (
                           <select
-                            aria-label={`Print type for ${entry.file.name}`}
-                            value={entry.printType}
+                            aria-label={`Paper sides for ${entry.file.name}`}
+                            value={entry.sides}
                             onChange={(e) =>
                               setEntries((old) =>
                                 old.map((x) =>
                                   x.id === entry.id
-                                    ? { ...x, printType: e.target.value as 'bw' | 'color' }
+                                    ? { ...x, sides: e.target.value as 'single' | 'double' }
                                     : x
                                 )
                               )
                             }
                           >
-                            <option value="bw">{t.bw}</option>
-                            <option value="color">{t.color}</option>
+                            <option value="single">Single-side</option>
+                            <option value="double">Double-side</option>
                           </select>
+                        )}
+
+                        {mode === 'print' && (
+                          <button type="button" className={`btn smallbtn ${entry.printType === "color" ? "primary" : "secondary"}`} aria-label={`Toggle print colour for ${entry.file.name}`} onClick={() => setEntries((old) => old.map((x) => x.id === entry.id ? { ...x, printType: x.printType === "bw" ? "color" : "bw" } : x))}>{entry.printType === "color" ? t.color : t.bw}</button>
                         )}
 
                         <label
@@ -2383,11 +2510,31 @@ function Admin() {
   const [shop, setShop] = useState<Shop | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [earnings, setEarnings] = useState<Earning[]>([]);
+  const [expandedCompletedIds, setExpandedCompletedIds] = useState<Record<string, boolean>>({});
+  const [dailyResetAt, setDailyResetAt] = useState<string>(() => localStorage.getItem('printqr_daily_reset_at') || '');
+  const [monthlyResetAt, setMonthlyResetAt] = useState<string>(() => localStorage.getItem('printqr_monthly_reset_at') || '');
+  const [offlineAmountInput, setOfflineAmountInput] = useState<string>('');
+  const [offlineNoteInput, setOfflineNoteInput] = useState<string>('');
+  const [offlineEntries, setOfflineEntries] = useState<
+    Array<{ id: string; amount: number; note: string; created_at: string }>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('printqr_offline_entries');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
+  const [checkedOrderItems, setCheckedOrderItems] = useState<Record<string, string[]>>({});
+  const [skippableAdOpen, setSkippableAdOpen] = useState<boolean>(false);
+  const [skippableCountdown, setSkippableCountdown] = useState<number>(3);
   const [error, setError] = useState('');
   const [newShop, setNewShop] = useState('');
   const [loading, setLoading] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [letterPrice, setLetterPrice] = useState<string>("4");
+  const [legalPrice, setLegalPrice] = useState<string>("6");
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
@@ -3661,6 +3808,7 @@ function Admin() {
                     Custom voice-over recordings can be added here in a future update.
                   </small>
                 </div>
+                <div className="rate-grid" style={{ marginTop: "8px" }}><label>Letter paper rate (₹)<input type="number" min="0" step="0.5" value={letterPrice} onChange={(e) => setLetterPrice(e.target.value)} /></label><label>Legal paper rate (₹)<input type="number" min="0" step="0.5" value={legalPrice} onChange={(e) => setLegalPrice(e.target.value)} /></label></div>
                 <button className="btn primary" disabled={savingSettings}>
                   {savingSettings ? 'Saving…' : 'Save shop settings'}
                 </button>
@@ -3890,19 +4038,36 @@ function Admin() {
                           Counter sheet & print workspace
                           {checkedIds.length > 0 ? ` (${checkedIds.length} selected)` : ''}
                         </b>
-                        <button
-                          type="button"
-                          className="btn secondary smallbtn"
-                          onClick={() =>
-                            updateOrderSheetOpts(o.id, { enabled: !sheetOpts.enabled })
-                          }
-                        >
-                          <Sparkles size={13} />
-                          {sheetOpts.enabled ? 'Hide layout editor' : 'Open layout editor'}
-                        </button>
+                        <Link to={`/organize/${o.id}`} className="btn secondary smallbtn" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><Sparkles size={13} />Open in Organize</Link>
                       </div>
 
                       {sheetOpts.enabled && (
+                        <div style={{ marginTop: '10px' }}>
+                          <PrintStudio
+                            supabase={supabase}
+                            files={orderItems.map((it): StudioSourceFile => ({
+                              id: String(it.id),
+                              name: it.file_name || 'document.pdf',
+                              filePath: it.file_path || '',
+                              printType: it.print_type,
+                              sides: it.sides,
+                              copies: it.copies || 1,
+                              pages: it.pages || 1,
+                            }))}
+                            onApplyTotal={(calculatedTotal) => {
+                              setFinalPriceMap((prev) => ({
+                                ...prev,
+                                [o.id]: String(calculatedTotal),
+                              }));
+                            }}
+                            onClose={() =>
+                              updateOrderSheetOpts(o.id, { enabled: false })
+                            }
+                          />
+                        </div>
+                      )}
+
+                      {false && sheetOpts.enabled && (
                         <div style={{ marginTop: '10px', display: 'grid', gap: '10px' }}>
                           {/* Saved Counter Presets */}
                           <div
@@ -4266,6 +4431,118 @@ function Admin() {
         </div>
       )}
       <div style={{ height: '80px' }} />
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gap: '10px',
+          margin: '18px 0 10px',
+        }}
+      >
+        <div className="panel" style={{ padding: '12px', textAlign: 'center', fontSize: '12px' }}>
+          <strong>Sponsor Slot 1</strong> · PrintQR Shop Partner Banner
+        </div>
+        <div className="panel" style={{ padding: '12px', textAlign: 'center', fontSize: '12px' }}>
+          <strong>Sponsor Slot 2</strong> · Paper &amp; Toner Supplies
+        </div>
+        <div
+          className="panel"
+          style={{
+            padding: '12px',
+            textAlign: 'center',
+            fontSize: '12px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          }}
+        >
+          <span>
+            <strong>Sponsor Slot 3</strong> · Promo Banner
+          </span>
+          <button
+            type="button"
+            className="btn secondary smallbtn"
+            onClick={() => {
+              setSkippableCountdown(3);
+              setSkippableAdOpen(true);
+            }}
+          >
+            Preview Skippable Ad
+          </button>
+        </div>
+      </div>
+
+      {skippableAdOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.72)',
+            zIndex: 60,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            className="panel"
+            style={{
+              width: 'min(640px, 95vw)',
+              display: 'grid',
+              gap: '12px',
+              padding: '16px',
+              background: '#ffffff',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>Featured Partner Showcase</strong>
+              <button
+                type="button"
+                className="btn primary smallbtn"
+                onClick={() => setSkippableAdOpen(false)}
+              >
+                {skippableCountdown > 0 ? `Skip Ad (${skippableCountdown}s)` : 'Skip Ad ✕'}
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <div
+                style={{
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '18px',
+                  background: '#f8fafc',
+                  textAlign: 'center',
+                  fontSize: '12px',
+                }}
+              >
+                <strong>Skippable Banner #1</strong>
+                <div className="muted tiny" style={{ marginTop: '4px' }}>
+                  Bulk A4 / Legal Paper &amp; Ink Deals
+                </div>
+              </div>
+              <div
+                style={{
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: '18px',
+                  background: '#f8fafc',
+                  textAlign: 'center',
+                  fontSize: '12px',
+                }}
+              >
+                <strong>Skippable Banner #2</strong>
+                <div className="muted tiny" style={{ marginTop: '4px' }}>
+                  High-Speed Copier Maintenance
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      
       <OwnerStickyAd />
     </main>
   );
@@ -4427,6 +4704,7 @@ export default function App() {
         <Route path="/" element={<Home />} />
         <Route path="/s/:slug" element={<ShopPage />} />
         <Route path="/admin" element={<Admin />} />
+        <Route path="/organize/:orderId" element={<OrganizePage />} />
         <Route path="/reset-password" element={<ResetPassword />} />
         <Route path="*" element={<Home />} />
       </Routes>
