@@ -794,6 +794,10 @@ function Home() {
   );
 }
 
+const isDocText = (f: { name: string; type?: string }) =>
+  /\.(docx?|txt|rtf)$/i.test(f.name) ||
+  (!!f.type && /(msword|wordprocessingml|text\/plain|rtf)/i.test(f.type));
+
 const isPdf = (f: { name: string; type?: string }) =>
   f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
 
@@ -1434,6 +1438,10 @@ function ShopPage() {
   const [approvedAmount, setApprovedAmount] = useState<number | null>(null);
   const [shopNeedsMoreDocs, setShopNeedsMoreDocs] = useState<boolean>(false);
   const [extraUploading, setExtraUploading] = useState<boolean>(false);
+  const [targetOrderCodePageOpen, setTargetOrderCodePageOpen] = useState<boolean>(false);
+  const [targetOrderCodeInput, setTargetOrderCodeInput] = useState<string>('PQ-');
+  const [targetCodeUploading, setTargetCodeUploading] = useState<boolean>(false);
+  const [targetCodeStatus, setTargetCodeStatus] = useState<string>('');
   const [extraUploadStatus, setExtraUploadStatus] = useState<string>('');
   const [resumeCodeOpen, setResumeCodeOpen] = useState<boolean>(false);
   const [resumeCodeInput, setResumeCodeInput] = useState<string>('');
@@ -1594,12 +1602,12 @@ function ShopPage() {
   function handleFiles(list: FileList | null) {
     if (!list) return;
     const incoming = Array.from(list);
-    const invalid = incoming.filter((f) => !isPdf(f) && !isImage(f));
+    const invalid = incoming.filter((f) => !isPdf(f) && !isImage(f) && !isDocText(f));
     if (invalid.length) {
       setMessage(
         `Unsupported file: ${invalid
           .map((f) => f.name)
-          .join(', ')}. Supported formats: PDF, JPG, JPEG, PNG, WEBP, BMP.`
+          .join(', ')}. Supported formats: PDF, JPG, JPEG, PNG, GIF, WEBP, HEIC, HEIF, AVIF, BMP, TIFF, DOC, DOCX, TXT, RTF.`
       );
       return;
     }
@@ -1676,6 +1684,75 @@ function ShopPage() {
     const clamped = Math.max(1, Math.min(100, Number(bulkCopiesValue) || 1));
     setEntries((old) => old.map((item) => ({ ...item, copies: clamped })));
   }
+
+async function uploadFileResumableOrDirect(
+  storagePath: string,
+  body: Blob | File,
+  contentType: string,
+  onBytes: (deltaBytes: number) => void
+): Promise<void> {
+  const supabaseUrl = (import.meta as any).env?.VITE_SUPABASE_URL as string | undefined;
+  const supabaseAnonKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY as string | undefined;
+  const totalBytes = body.size || 1;
+  let lastReported = 0;
+
+  if (supabaseUrl && supabaseAnonKey && totalBytes > 1024 * 1024) {
+    try {
+      if (!(window as any).tus) {
+        await new Promise<void>((res, rej) => {
+          const sc = document.createElement('script');
+          sc.src = 'https://cdn.jsdelivr.net/npm/tus-js-client@4.1.0/dist/tus.min.js';
+          sc.onload = () => res();
+          sc.onerror = () => rej(new Error('tus client load failed'));
+          document.head.appendChild(sc);
+        });
+      }
+      const Tus = (window as any).tus;
+      await new Promise<void>((resolve, reject) => {
+        const upload = new Tus.Upload(body, {
+          endpoint: `${supabaseUrl.replace(/\/$/, '')}/storage/v1/upload/resumable`,
+          retryDelays: [0, 800, 1800, 3500],
+          removeFingerprintOnSuccess: true,
+          chunkSize: 1024 * 1024,
+          headers: {
+            authorization: `Bearer ${supabaseAnonKey}`,
+            apikey: supabaseAnonKey,
+            'x-upsert': 'false',
+          },
+          metadata: {
+            bucketName: 'print-files',
+            objectName: storagePath,
+            contentType,
+            cacheControl: '3600',
+          },
+          onProgress: (bytesUploaded: number) => {
+            const delta = Math.max(0, bytesUploaded - lastReported);
+            lastReported = bytesUploaded;
+            if (delta > 0) onBytes(delta);
+          },
+          onError: (err: any) => reject(err),
+          onSuccess: () => {
+            const rem = Math.max(0, totalBytes - lastReported);
+            lastReported = totalBytes;
+            if (rem > 0) onBytes(rem);
+            resolve();
+          },
+        });
+        upload.start();
+      });
+      return;
+    } catch {
+      // Fall back cleanly to standard Supabase Storage upload
+    }
+  }
+
+  const { error: upErr } = await supabase.storage
+    .from('print-files')
+    .upload(storagePath, body, { upsert: false, contentType });
+  if (upErr) throw upErr;
+  const rem = Math.max(0, totalBytes - lastReported);
+  if (rem > 0) onBytes(rem);
+}
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -1917,7 +1994,7 @@ function ShopPage() {
               <input
                 type="file"
                 multiple
-                accept=".pdf,image/*"
+                accept=".pdf,.doc,.docx,.txt,.rtf,image/*,.heic,.heif,.gif"
                 disabled={extraUploading}
                 onChange={async (ev) => {
                   const picked = ev.target.files;
@@ -1976,6 +2053,14 @@ function ShopPage() {
               {extraUploadStatus && (
                 <small style={{ fontWeight: 700, color: '#047857' }}>{extraUploadStatus}</small>
               )}
+              <button
+                type="button"
+                className="btn secondary"
+                style={{ fontSize: '15px', padding: '10px 14px' }}
+                onClick={() => { setTargetCodeStatus(''); setTargetOrderCodePageOpen(true); }}
+              >
+                Send documents to an order code (e.g. PQ-123456)
+              </button>
             </div>
           )}
 
@@ -2148,7 +2233,7 @@ function ShopPage() {
                   <input
                     type="file"
                     multiple
-                    accept="image/*"
+                    accept="image/*,.heic,.heif,.gif,.webp,.avif,.bmp,.tiff,.doc,.docx,.txt,.rtf"
                     style={{ display: 'none' }}
                     onChange={(e) => {
                       handleFiles(e.target.files);
@@ -2163,7 +2248,7 @@ function ShopPage() {
                   <span>Snap page / ID</span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/*,.heic,.heif,.gif,.webp,.avif,.bmp,.tiff,.doc,.docx,.txt,.rtf"
                     capture="environment"
                     style={{ display: 'none' }}
                     onChange={(e) => {
@@ -2180,7 +2265,7 @@ function ShopPage() {
                   <input
                     type="file"
                     multiple
-                    accept="application/pdf,.pdf"
+                    accept="application/pdf,.pdf,.doc,.docx,.txt,.rtf,image/*,.heic,.heif,.gif"
                     style={{ display: 'none' }}
                     onChange={(e) => {
                       handleFiles(e.target.files);
@@ -2554,6 +2639,7 @@ function Admin() {
     () => localStorage.getItem('printqr-earned-reset-since') || ''
   );
   const [confirmResetEarned, setConfirmResetEarned] = useState(false);
+  const [expandedCompletedOrders, setExpandedCompletedOrders] = useState<Record<string, boolean>>({});
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [selectedVoice, setSelectedVoice] = useState<string>(
     () => localStorage.getItem('printqr-voice') || ''
@@ -3961,7 +4047,7 @@ function Admin() {
                   <b>{info.isService ? 'Service' : money(o.total)}</b>
                 </div>
 
-                <div className="orderdetails" style={{ display: 'grid', gap: '10px', width: '100%' }}>
+                <div className="orderdetails" style={{ display: o.status === 'completed' && !expandedCompletedOrders[o.id] ? 'none' : 'grid', gap: '10px', width: '100%', fontSize: '16px' }}>
                   {orderItems.map((item) => (
                     <div className="admin-item" key={item.id}>
                       <div className="itemrow">

@@ -1,3 +1,4 @@
+import { Undo2, Move, Scissors, SquareDashedBottom, PenTool, CheckSquare, LayoutGrid, Trash2, ArrowUpToLine, ArrowDownToLine } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import * as pdfjsLib from 'pdfjs-dist';
@@ -354,6 +355,8 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>(['img-page-1']);
   const [activePageId, setActivePageId] = useState<string>('img-page-1');
   const [selectedUid, setSelectedUid] = useState<string | null>(null);
+  const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [multiSelectMode, setMultiSelectMode] = useState<boolean>(false);
   const [undoStack, setUndoStack] = useState<Snapshot[]>([]);
   const [draftRestored, setDraftRestored] = useState<boolean>(false);
   const [requestingDocs, setRequestingDocs] = useState<boolean>(false);
@@ -381,6 +384,11 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
   const [pendingCut, setPendingCut] = useState<PendingCut | null>(null);
   const [draggedMediaUid, setDraggedMediaUid] = useState<string | null>(null);
   const [saveToast, setSaveToast] = useState<string>('');
+  const [ribbonTab, setRibbonTab] = useState<'Home' | 'Insert' | 'Page Design' | 'Picture' | 'View'>('Home');
+  const [landscapeMode, setLandscapeMode] = useState<boolean>(false);
+  const [showGridOverlay, setShowGridOverlay] = useState<boolean>(false);
+  const [showMarginGuides, setShowMarginGuides] = useState<boolean>(true);
+  const [labelTextInput, setLabelTextInput] = useState<string>('VERIFIED');
 
   const stageHostRef = useRef<HTMLDivElement | null>(null);
   const drawStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -1107,7 +1115,7 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
         konvaImg.filters([]);
       }
 
-      const isSelected = it.uid === selectedUid;
+      const isSelected = it.uid === selectedUid || selectedUids.includes(it.uid);
       const border = new Konva.Rect({
         x: 0,
         y: 0,
@@ -1201,7 +1209,16 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
         transformer.nodes([group]);
       }
 
-      group.on('click tap', () => setSelectedUid(it.uid));
+      group.on('click tap', (e) => {
+        const evt = e?.evt;
+        if (multiSelectMode || evt?.shiftKey || evt?.ctrlKey || evt?.metaKey) {
+          setSelectedUids((prev) => prev.includes(it.uid) ? prev.filter((id) => id !== it.uid) : [...prev, it.uid]);
+          setSelectedUid(it.uid);
+        } else {
+          setSelectedUid(it.uid);
+          setSelectedUids([it.uid]);
+        }
+      });
 
       group.on('dragstart', () => {
         setDraggedCanvasUid(it.uid);
@@ -1211,18 +1228,28 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
         setDraggedCanvasUid(null);
         const nextX = Math.round(group.x());
         const nextY = Math.round(group.y());
-        // If dragged far left off the sheet into the media bin, remove from this page
+        const dx = nextX - Math.round(it.x);
+        const dy = nextY - Math.round(it.y);
         if (nextX < -70) {
           pushUndo();
-          setItems((prev) => prev.filter((row) => row.uid !== it.uid));
-          if (selectedUid === it.uid) setSelectedUid(null);
-          setSaveToast(`Removed #${it.mediaIndex} from Page #${activePage?.number ?? 1}`);
+          const idsToRemove = selectedUids.includes(it.uid) && selectedUids.length > 1 ? selectedUids : [it.uid];
+          setItems((prev) => prev.filter((row) => !idsToRemove.includes(row.uid)));
+          setSelectedUids((prev) => prev.filter((id) => !idsToRemove.includes(id)));
+          if (idsToRemove.includes(selectedUid ?? '')) setSelectedUid(null);
+          setSaveToast(`Removed ${idsToRemove.length} item(s) from Page #${activePage?.number ?? 1}`);
           window.setTimeout(() => setSaveToast(''), 2200);
           return;
         }
         pushUndo();
+        const movingGroup = selectedUids.includes(it.uid) && selectedUids.length > 1;
         setItems((prev) =>
-          prev.map((row) => (row.uid === it.uid ? { ...row, x: nextX, y: nextY } : row))
+          prev.map((row) => {
+            if (row.uid === it.uid) return { ...row, x: nextX, y: nextY };
+            if (movingGroup && selectedUids.includes(row.uid)) {
+              return { ...row, x: Math.round(row.x + dx), y: Math.round(row.y + dy) };
+            }
+            return row;
+          })
         );
       });
 
@@ -2357,6 +2384,7 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
             minWidth: 0,
             minHeight: 0,
             background: '#e2e8f0',
+            fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
           }}
         >
           <div
@@ -2440,6 +2468,111 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
               >
                 ✎ Scissors Draw
               </button>
+
+              <button
+                type="button"
+                disabled={currentPageItems.length === 0}
+                onClick={() => {
+                  const pageIds = currentPageItems.map((it) => it.uid);
+                  const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedUids.includes(id));
+                  if (allSelected) {
+                    setSelectedUids([]);
+                    setSelectedUid(null);
+                  } else {
+                    setSelectedUids(pageIds);
+                    setSelectedUid(pageIds[0] ?? null);
+                  }
+                }}
+                title="Select or deselect all items on this sheet"
+                style={{
+                  ...chipStyle(currentPageItems.length > 0 && currentPageItems.every((it) => selectedUids.includes(it.uid)), '#0f766e'),
+                  opacity: currentPageItems.length > 0 ? 1 : 0.45,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <CheckSquare size={13} /> Select All
+              </button>
+
+              <button
+                type="button"
+                disabled={currentPageItems.length < 2}
+                onClick={() => {
+                  if (currentPageItems.length < 2) return;
+                  pushUndo();
+                  const count = currentPageItems.length;
+                  const cols = count <= 2 ? 1 : count <= 4 ? 2 : 3;
+                  const rows = Math.ceil(count / cols);
+                  const sheetW = 595;
+                  const sheetH = 842;
+                  const pad = 22;
+                  const cellW = Math.floor((sheetW - pad * (cols + 1)) / cols);
+                  const cellH = Math.floor((sheetH - pad * (rows + 1)) / rows);
+                  const ordered = [...currentPageItems];
+                  setItems((prev) =>
+                    prev.map((row) => {
+                      const idx = ordered.findIndex((o) => o.uid === row.uid);
+                      if (idx === -1) return row;
+                      const c = idx % cols;
+                      const r = Math.floor(idx / cols);
+                      const scale = Math.min(cellW / Math.max(1, row.width), cellH / Math.max(1, row.height));
+                      const nextW = Math.max(24, Math.round(row.width * scale));
+                      const nextH = Math.max(24, Math.round(row.height * scale));
+                      const nextX = Math.round(pad + c * (cellW + pad) + (cellW - nextW) / 2);
+                      const nextY = Math.round(pad + r * (cellH + pad) + (cellH - nextH) / 2);
+                      return { ...row, x: nextX, y: nextH ? nextY : row.y, width: nextW, height: nextH };
+                    })
+                  );
+                  setSaveToast(`Auto-arranged ${count} items into ${cols}x${rows} grid`);
+                  window.setTimeout(() => setSaveToast(''), 2200);
+                }}
+                title="Auto-arrange all items on this page into a clean print grid"
+                style={{
+                  ...chipStyle(false),
+                  opacity: currentPageItems.length >= 2 ? 1 : 0.45,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <LayoutGrid size={13} /> Auto-Grid
+              </button>
+
+              {selectedUid && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pushUndo();
+                      setItems((prev) => {
+                        const target = prev.find((r) => r.uid === selectedUid);
+                        if (!target) return prev;
+                        return [...prev.filter((r) => r.uid !== selectedUid), target];
+                      });
+                    }}
+                    title="Bring selected item to front"
+                    style={{ ...chipStyle(false), display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                  >
+                    <ArrowUpToLine size={13} /> Front
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pushUndo();
+                      setItems((prev) => {
+                        const target = prev.find((r) => r.uid === selectedUid);
+                        if (!target) return prev;
+                        return [target, ...prev.filter((r) => r.uid !== selectedUid)];
+                      });
+                    }}
+                    title="Send selected item to back"
+                    style={{ ...chipStyle(false), display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                  >
+                    <ArrowDownToLine size={13} /> Back
+                  </button>
+                </>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px' }}>
@@ -2450,7 +2583,7 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
               >
                 −
               </button>
-              <span style={{ fontWeight: 700, color: '#0f172a' }}>{Math.round(zoom * 100)}%</span>
+              <button type="button" onClick={() => setZoom(0.54)} title="Reset to Fit view" style={{ background: 'transparent', border: 'none', fontWeight: 700, color: '#0f766e', cursor: 'pointer', padding: '0 3px' }}>{Math.round(zoom * 100)}%</button>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.08).toFixed(2))))}
@@ -2702,7 +2835,7 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
                 flexDirection: 'column',
                 alignItems: 'center',
                 justifyContent: 'flex-start',
-                padding: '10px 14px 16px',
+                padding: '28px 36px 42px',
                 gap: '8px',
               }}
             >
@@ -2857,10 +2990,26 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
 
                       <button
                         type="button"
-                        onClick={handleRemoveSelectedItem}
+                        onClick={() => {
+                          if (selectedUids.length > 1) {
+                            pushUndo();
+                            setItems((prev) => prev.filter((row) => !selectedUids.includes(row.uid)));
+                            setSelectedUids([]);
+                            setSelectedUid(null);
+                          } else {
+                            handleRemoveSelectedItem();
+                          }
+                        }}
                         style={{ ...chipStyle(true, '#ef4444'), fontSize: '12px', padding: '6px 9px' }}
                       >
-                        🗑 Delete
+                        ↳ ✕ Delete{selectedUids.length > 1 ? ` (${selectedUids.length})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMultiSelectMode((m) => !m)}
+                        style={{ ...chipStyle(multiSelectMode, '#0284c7'), fontSize: '12px', padding: '6px 9px' }}
+                      >
+                        {multiSelectMode ? 'Multi: ON' : 'Multi-Select'}
                       </button>
                     </div>
 
