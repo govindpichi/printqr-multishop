@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { supabase, configured } from './supabase';
@@ -1668,6 +1668,260 @@ function ShopPage() {
   }
 
   const [selectedFileIds, setSelectedFileIds] = useState<string[]>([]);
+  const [combineImagesMode, setCombineImagesMode] = useState<boolean>(false);
+  const [fileThumbUrls, setFileThumbUrls] = useState<Record<string, string>>({});
+  const [prevCustomerModalOpen, setPrevCustomerModalOpen] = useState<boolean>(false);
+  const [prevOrderCodeInput, setPrevOrderCodeInput] = useState<string>('PQ-');
+  const [prevOrderLoading, setPrevOrderLoading] = useState<boolean>(false);
+  const [prevOrderStatus, setPrevOrderStatus] = useState<string>('');
+  const [prevOrderPreview, setPrevOrderPreview] = useState<{
+    orderNumber: string;
+    customerName: string;
+    items: Array<{
+      file_name: string;
+      file_path: string;
+      print_type: 'bw' | 'color';
+      sides: 'single' | 'double';
+      pages: number;
+      copies: number;
+      unit_price: number;
+      line_total: number;
+    }>;
+  } | null>(null);
+  const [prevExtraFiles, setPrevExtraFiles] = useState<File[]>([]);
+  const [prevSubmitting, setPrevSubmitting] = useState<boolean>(false);
+
+  useEffect(() => {
+    const nextMap: Record<string, string> = {};
+    for (const item of entries) {
+      if (isImage(item.file)) {
+        nextMap[item.id] = URL.createObjectURL(item.file);
+      }
+    }
+    setFileThumbUrls(nextMap);
+    return () => {
+      Object.values(nextMap).forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [entries]);
+
+  async function combineSelectedImagesOnOnePage() {
+    if (!shop) return;
+    const chosen = entries.filter(
+      (e) => selectedFileIds.includes(e.id) && isImage(e.file) && e.pages === 1
+    );
+    if (chosen.length < 2) {
+      setMessage('Select 2 or more images to combine onto 1 page (PDFs and multi-page docs are excluded).');
+      return;
+    }
+    try {
+      const loadedImages = await Promise.all(
+        chosen.map(
+          (c) =>
+            new Promise<HTMLImageElement>((resolve, reject) => {
+              const img = new Image();
+              const url = URL.createObjectURL(c.file);
+              img.onload = () => {
+                URL.revokeObjectURL(url);
+                resolve(img);
+              };
+              img.onerror = (e) => {
+                URL.revokeObjectURL(url);
+                reject(e);
+              };
+              img.src = url;
+            })
+        )
+      );
+
+      // A4 canvas at high print clarity (2480 x 3508)
+      const pageW = 2480;
+      const pageH = 3508;
+      const margin = 60;
+      const gap = 40;
+      const count = loadedImages.length;
+      const cols = count === 2 ? 1 : 2;
+      const rows = Math.ceil(count / cols);
+      const cellW = Math.floor((pageW - margin * 2 - gap * (cols - 1)) / cols);
+      const cellH = Math.floor((pageH - margin * 2 - gap * (rows - 1)) / rows);
+
+      const canvas = document.createElement('canvas');
+      canvas.width = pageW;
+      canvas.height = pageH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, pageW, pageH);
+
+      loadedImages.forEach((img, idx) => {
+        const r = Math.floor(idx / cols);
+        const c = idx % cols;
+        const dx = margin + c * (cellW + gap);
+        const dy = margin + r * (cellH + gap);
+        const scale = Math.min(cellW / img.width, cellH / img.height);
+        const dw = Math.max(1, Math.round(img.width * scale));
+        const dh = Math.max(1, Math.round(img.height * scale));
+        const ox = dx + Math.round((cellW - dw) / 2);
+        const oy = dy + Math.round((cellH - dh) / 2);
+        ctx.drawImage(img, ox, oy, dw, dh);
+      });
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to create combined page'))), 'image/png');
+      });
+      const combinedFile = new File(
+        [blob],
+        `combined-${count}images-${Date.now().toString().slice(-5)}.png`,
+        { type: 'image/png' }
+      );
+      const combinedEntry: CustomerFile = {
+        id: makeUploadId() + '-cmb',
+        file: combinedFile,
+        printType: chosen[0].printType,
+        sides: 'single',
+        pages: 1,
+        copies: 1,
+        addedAt: Date.now(),
+      };
+      const idsToRemove = new Set(chosen.map((c) => c.id));
+      setEntries((old) => [...old.filter((x) => !idsToRemove.has(x.id)), combinedEntry]);
+      setSelectedFileIds([]);
+      setCombineImagesMode(false);
+      setMessage(`Combined ${count} images onto 1 single page!`);
+    } catch (err: any) {
+      setMessage(err?.message || 'Could not combine the selected images.');
+    }
+  }
+
+  async function lookupPreviousOrderByCode() {
+    if (!shop) return;
+    const cleaned = prevOrderCodeInput.trim().toUpperCase();
+    if (!cleaned || cleaned === 'PQ-') {
+      setPrevOrderStatus('Enter a previous order code like PQ-4332033.');
+      return;
+    }
+    setPrevOrderLoading(true);
+    setPrevOrderStatus('');
+    setPrevOrderPreview(null);
+    try {
+      const { data: ord, error: ordErr } = await supabase
+        .from('orders')
+        .select('id, order_number, customer_name, created_at')
+        .eq('shop_id', shop.id)
+        .eq('order_number', cleaned)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (ordErr) throw ordErr;
+      if (!ord?.id) {
+        setPrevOrderStatus(`No previous order found for code "${cleaned}".`);
+        return;
+      }
+
+      const { data: oldItems, error: itemsErr } = await supabase
+        .from('order_items')
+        .select('file_name, file_path, print_type, sides, pages, copies, unit_price, line_total')
+        .eq('order_id', ord.id);
+      if (itemsErr) throw itemsErr;
+
+      const normalizedItems = (oldItems || []).map((it: any) => ({
+        file_name: it.file_name || 'document.pdf',
+        file_path: it.file_path || '',
+        print_type: (it.print_type === 'color' ? 'color' : 'bw') as 'bw' | 'color',
+        sides: (it.sides === 'double' ? 'double' : 'single') as 'single' | 'double',
+        pages: Number(it.pages) || 1,
+        copies: Number(it.copies) || 1,
+        unit_price: Number(it.unit_price) || 0,
+        line_total: Number(it.line_total) || 0,
+      }));
+
+      setPrevOrderPreview({
+        orderNumber: ord.order_number,
+        customerName: ord.customer_name || 'Previous Customer',
+        items: normalizedItems,
+      });
+      setPrevOrderStatus(
+        `Found order ${ord.order_number} with ${normalizedItems.length} previous file(s). You can send them again as a new order.`
+      );
+    } catch (err: any) {
+      setPrevOrderStatus(err?.message || 'Could not look up previous order code.');
+    } finally {
+      setPrevOrderLoading(false);
+    }
+  }
+
+  async function submitPreviousCustomerReorder() {
+    if (!shop || !prevOrderPreview) return;
+    setPrevSubmitting(true);
+    setPrevOrderStatus('');
+    try {
+      const combinedRows = prevOrderPreview.items.map((it) => ({
+        file_name: it.file_name,
+        file_path: it.file_path,
+        print_type: it.print_type,
+        sides: it.sides,
+        pages: it.pages,
+        copies: it.copies,
+        unit_price: it.unit_price,
+        line_total: it.line_total,
+      }));
+
+      for (const extra of prevExtraFiles) {
+        const isPdfFile = isPdf(extra);
+        const bytes = isPdfFile
+          ? new Uint8Array(await extra.arrayBuffer())
+          : await imageToA4Pdf(extra, 'portrait', false);
+        const blob = pdfBytesToBlob(bytes);
+        const safe = extra.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const outName = isPdfFile ? extra.name : `${safe}.pdf`;
+        const storagePath = `${shop.id}/${makeUploadId()}-${safe}.pdf`;
+        const { error: uErr } = await supabase.storage
+          .from('print-files')
+          .upload(storagePath, blob, { upsert: false, contentType: 'application/pdf' });
+        if (uErr) throw uErr;
+        const unit = rate('color', 'single');
+        const line = unit * 1;
+        combinedRows.push({
+          file_name: outName,
+          file_path: storagePath,
+          print_type: 'color',
+          sides: 'single',
+          pages: 1,
+          copies: 1,
+          unit_price: unit,
+          line_total: line,
+        });
+      }
+
+      const newOrderNumber = `PQ-${Date.now().toString().slice(-7)}`;
+      const encodedName = encodeCustomerNameForRpc(
+        `${name.trim() || 'Returning Customer'} (Reorder from ${prevOrderPreview.orderNumber})`,
+        'print',
+        serviceKind,
+        `Reorder from ${prevOrderPreview.orderNumber}`
+      );
+
+      const { data: newOrderId, error } = await supabase.rpc('submit_customer_order', {
+        p_shop_id: shop.id,
+        p_order_number: newOrderNumber,
+        p_customer_name: encodedName,
+        p_customer_phone: null,
+        p_payment_method: paymentMethod,
+        p_items: combinedRows,
+      });
+      if (error) throw error;
+      if (!newOrderId) throw new Error('Could not create new reorder.');
+
+      setOrderNo(newOrderNumber);
+      setPrevCustomerModalOpen(false);
+      setPrevOrderPreview(null);
+      setPrevExtraFiles([]);
+      setMessage(`New reorder ${newOrderNumber} submitted with old files!`);
+    } catch (err: any) {
+      setPrevOrderStatus(err?.message || 'Failed to submit previous customer reorder.');
+    } finally {
+      setPrevSubmitting(false);
+    }
+  }
 
   function applyPrintTypeToSelected(nextType: 'bw' | 'color') {
     if (selectedFileIds.length === 0) return;
@@ -2073,6 +2327,114 @@ async function uploadFileResumableOrDirect(
           </button>
 
           <ConfirmationBannerAd placement="below" />
+      {prevCustomerModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 9999,
+          }}
+        >
+          <div
+            style={{
+              background: '#ffffff',
+              color: '#0f172a',
+              borderRadius: '14px',
+              padding: '20px',
+              width: '100%',
+              maxWidth: '480px',
+              maxHeight: '88vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 40px rgba(0,0,0,0.22)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <h3 style={{ margin: 0, fontSize: '18px' }}>Send again for previous customers only</h3>
+              <button
+                type="button"
+                className="btn secondary smallbtn"
+                onClick={() => setPrevCustomerModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <p style={{ margin: '8px 0 12px', fontSize: '13px', color: '#475569' }}>
+              Enter your previous order code (for example <b>PQ-4332033</b>). The shop owner will receive a <b>new order</b> containing your old files (plus any new files you add).
+            </p>
+
+            <div style={{ display: 'flex', gap: '8px', marginBottom: '10px' }}>
+              <input
+                type="text"
+                value={prevOrderCodeInput}
+                onChange={(e) => setPrevOrderCodeInput(e.target.value.toUpperCase())}
+                placeholder="PQ-4332033"
+                style={{
+                  flex: 1,
+                  padding: '9px 12px',
+                  borderRadius: '8px',
+                  border: '1px solid #cbd5e1',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                }}
+              />
+              <button
+                type="button"
+                className="btn primary smallbtn"
+                disabled={prevOrderLoading}
+                onClick={lookupPreviousOrderByCode}
+              >
+                {prevOrderLoading ? 'Searching…' : 'Find order'}
+              </button>
+            </div>
+
+            {prevOrderStatus && (
+              <div style={{ marginBottom: '10px', fontSize: '13px', fontWeight: 600, color: '#0f172a' }}>
+                {prevOrderStatus}
+              </div>
+            )}
+
+            {prevOrderPreview && (
+              <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '12px', background: '#f8fafc' }}>
+                <div style={{ fontSize: '13px', fontWeight: 700, marginBottom: '6px' }}>
+                  Previous Order: {prevOrderPreview.orderNumber} ({prevOrderPreview.items.length} file(s))
+                </div>
+                <ul style={{ margin: '0 0 10px', paddingLeft: '18px', fontSize: '12px', color: '#334155' }}>
+                  {prevOrderPreview.items.map((it, idx) => (
+                    <li key={`${it.file_path}-${idx}`}>
+                      {it.file_name} — {it.print_type === 'bw' ? 'B&W' : 'Colour'}, {it.copies} copy/copies
+                    </li>
+                  ))}
+                </ul>
+
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>
+                  Optional: Add extra new files to include in this new order
+                  <input
+                    type="file"
+                    multiple
+                    accept=".pdf,.doc,.docx,.txt,.rtf,image/*,.heic,.heif,.gif"
+                    onChange={(e) => setPrevExtraFiles(e.target.files ? Array.from(e.target.files) : [])}
+                    style={{ display: 'block', marginTop: '4px' }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  className="btn primary full"
+                  disabled={prevSubmitting}
+                  onClick={submitPreviousCustomerReorder}
+                >
+                  {prevSubmitting ? 'Sending new order…' : 'Send as new order with old files'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
         </div>
       ) : (
         <form
@@ -2408,104 +2770,214 @@ async function uploadFileResumableOrDirect(
                   )}
 
                   <div className="customer-file-list">
-                    {entries.map((entry, index) => (
-                      <div className="customer-file" key={entry.id}>
-                        <input
-                          type="checkbox"
-                          checked={selectedFileIds.includes(entry.id)}
-                          onChange={(e) =>
-                            setSelectedFileIds((prev) =>
-                              e.target.checked
-                                ? [...prev, entry.id]
-                                : prev.filter((id) => id !== entry.id)
-                            )
-                          }
-                          aria-label="Select file"
-                        />
-                        <button
-                          type="button"
-                          className="file-name-button"
-                          onClick={() => setPreviewIndex(index)}
-                        >
-                          <FileText size={17} />
-                          <span>
-                            {entry.file.name}
-                            <small>
-                              #{index + 1} · {t.pageCount(entry.pages)} ·{' '}
-                              {entry.sides === 'double' ? t.doubleSideShort : t.singleSideShort}
-                            </small>
-                          </span>
-                        </button>
-
-                        {mode === 'print' && entry.pages > 1 && (
-                          <select
-                            aria-label={`Paper sides for ${entry.file.name}`}
-                            value={entry.sides}
-                            onChange={(e) =>
-                              setEntries((old) =>
-                                old.map((x) =>
-                                  x.id === entry.id
-                                    ? { ...x, sides: e.target.value as 'single' | 'double' }
-                                    : x
-                                )
-                              )
-                            }
+                    {mode === 'print' && entries.filter((e) => isImage(e.file) && e.pages === 1).length >= 2 && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
+                          flexWrap: 'wrap',
+                          marginBottom: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '10px',
+                          background: 'rgba(255,255,255,0.04)',
+                          border: '1px solid rgba(255,255,255,0.1)',
+                        }}
+                      >
+                        {!combineImagesMode ? (
+                          <button
+                            type="button"
+                            className="btn secondary smallbtn"
+                            onClick={() => {
+                              setSelectedFileIds([]);
+                              setCombineImagesMode(true);
+                            }}
                           >
-                            <option value="single">Single-side</option>
-                            <option value="double">Double-side</option>
-                          </select>
+                            రెండు images కలపాలంటే · Combine 2+ images on 1 page
+                          </button>
+                        ) : (
+                          <>
+                            <small style={{ color: '#cbd5e1' }}>
+                              Tick 2, 3, or more images to put on <b>1 page</b> (PDFs &amp; docs excluded)
+                            </small>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="btn primary smallbtn"
+                                disabled={selectedFileIds.length < 2}
+                                onClick={combineSelectedImagesOnOnePage}
+                              >
+                                Combine ({selectedFileIds.length}) on 1 page
+                              </button>
+                              <button
+                                type="button"
+                                className="btn secondary smallbtn"
+                                onClick={() => {
+                                  setSelectedFileIds([]);
+                                  setCombineImagesMode(false);
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </>
                         )}
-
-                        {mode === 'print' && (
-                          <button type="button" className={`btn smallbtn ${entry.printType === "color" ? "primary" : "secondary"}`} aria-label={`Toggle print colour for ${entry.file.name}`} onClick={() => setEntries((old) => old.map((x) => x.id === entry.id ? { ...x, printType: x.printType === "bw" ? "color" : "bw" } : x))}>{entry.printType === "color" ? t.color : t.bw}</button>
-                        )}
-
-                        <label
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            fontSize: '11px',
-                            fontWeight: 700,
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <span>{t.copiesShort}:</span>
-                          <input
-                            type="number"
-                            min={1}
-                            max={100}
-                            aria-label={`Copies for ${entry.file.name}`}
-                            value={entry.copies}
-                            onChange={(e) => {
-                              const nextCopies = Math.max(
-                                1,
-                                Math.min(100, Number(e.target.value) || 1)
-                              );
-                              setEntries((old) =>
-                                old.map((x) => (x.id === entry.id ? { ...x, copies: nextCopies } : x))
-                              );
-                            }}
-                            style={{
-                              width: '56px',
-                              height: '32px',
-                              borderRadius: '8px',
-                              border: '1px solid #d9deea',
-                              padding: '0 6px',
-                            }}
-                          />
-                        </label>
-
-                        <button
-                          type="button"
-                          className="remove-file"
-                          aria-label={t.removeFile}
-                          onClick={() => setEntries((old) => old.filter((x) => x.id !== entry.id))}
-                        >
-                          <Trash2 size={15} />
-                        </button>
                       </div>
-                    ))}
+                    )}
+
+                    {entries.map((entry, index) => {
+                      const canCombine = isImage(entry.file) && entry.pages === 1;
+                      const isSelectedForCombine = selectedFileIds.includes(entry.id);
+                      const thumbUrl = fileThumbUrls[entry.id];
+                      return (
+                        <div className="customer-file" key={entry.id}>
+                          {combineImagesMode && (
+                            canCombine ? (
+                              <input
+                                type="checkbox"
+                                checked={isSelectedForCombine}
+                                onChange={(e) => {
+                                  setSelectedFileIds((prev) =>
+                                    e.target.checked
+                                      ? Array.from(new Set([...prev, entry.id]))
+                                      : prev.filter((id) => id !== entry.id)
+                                  );
+                                }}
+                                aria-label={`Select ${entry.file.name} to combine onto 1 page`}
+                              />
+                            ) : (
+                              <span
+                                style={{
+                                  fontSize: '10px',
+                                  color: '#94a3b8',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                PDF/Doc
+                              </span>
+                            )
+                          )}
+
+                          <button
+                            type="button"
+                            className="file-name-button"
+                            onClick={() => setPreviewIndex(index)}
+                          >
+                            {thumbUrl ? (
+                              <img
+                                src={thumbUrl}
+                                alt={entry.file.name}
+                                style={{
+                                  width: '34px',
+                                  height: '34px',
+                                  objectFit: 'cover',
+                                  borderRadius: '6px',
+                                  border: '1px solid #cbd5e1',
+                                  flexShrink: 0,
+                                }}
+                              />
+                            ) : (
+                              <FileText size={17} />
+                            )}
+                            <span>
+                              {entry.file.name}
+                              <small>
+                                #{index + 1} · {t.pageCount(entry.pages)} ·{' '}
+                                {entry.sides === 'double' ? t.doubleSideShort : t.singleSideShort} ·{' '}
+                                {entry.printType === 'bw' ? 'Black & White' : 'Colour'}
+                              </small>
+                            </span>
+                          </button>
+
+                          {mode === 'print' && entry.pages > 1 && (
+                            <select
+                              aria-label={`Paper sides for ${entry.file.name}`}
+                              value={entry.sides}
+                              onChange={(e) =>
+                                setEntries((old) =>
+                                  old.map((x) =>
+                                    x.id === entry.id
+                                      ? { ...x, sides: e.target.value as 'single' | 'double' }
+                                      : x
+                                  )
+                                )
+                              }
+                            >
+                              <option value="single">Single-side</option>
+                              <option value="double">Double-side</option>
+                            </select>
+                          )}
+
+                          {mode === 'print' && (
+                            <button
+                              type="button"
+                              className={`btn smallbtn ${entry.printType === 'color' ? 'primary' : 'secondary'}`}
+                              aria-label={`Toggle print colour for ${entry.file.name}`}
+                              onClick={() =>
+                                setEntries((old) =>
+                                  old.map((x) =>
+                                    x.id === entry.id
+                                      ? { ...x, printType: x.printType === 'bw' ? 'color' : 'bw' }
+                                      : x
+                                  )
+                                )
+                              }
+                            >
+                              {entry.printType === 'color' ? t.color : t.bw}
+                            </button>
+                          )}
+
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '11px',
+                              fontWeight: 700,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <span>{t.copiesShort}:</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              aria-label={`Copies for ${entry.file.name}`}
+                              value={entry.copies}
+                              onChange={(e) => {
+                                const nextCopies = Math.max(
+                                  1,
+                                  Math.min(100, Number(e.target.value) || 1)
+                                );
+                                setEntries((old) =>
+                                  old.map((x) => (x.id === entry.id ? { ...x, copies: nextCopies } : x))
+                                );
+                              }}
+                              style={{
+                                width: '48px',
+                                height: '28px',
+                                borderRadius: '6px',
+                                border: '1px solid #d9deea',
+                                padding: '0 6px',
+                              }}
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`${t.removeFile}: ${entry.file.name}`}
+                            onClick={() => {
+                              setEntries((old) => old.filter((x) => x.id !== entry.id));
+                              setSelectedFileIds((prev) => prev.filter((id) => id !== entry.id));
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      );
+                    })}
                   </div>
                 </section>
               </>
