@@ -1,3 +1,18 @@
+declare global {
+  interface Window {
+    pichiqrDesktop?: {
+      isDesktop?: boolean;
+      getOrdersRoot: () => Promise<string>;
+      ensureOrderFolder: (payload: { orderNumber: string; firstName?: string }) => Promise<{ folderName: string; orderDir: string; originalsDir: string; organizedDir: string }>;
+      saveOriginalFile: (payload: { orderNumber: string; firstName?: string; fileName: string; base64Data: string }) => Promise<unknown>;
+      saveOrganizedFile: (payload: { orderNumber: string; firstName?: string; fileName: string; base64Data: string }) => Promise<unknown>;
+      listOrderFiles: (payload: { orderNumber: string; firstName?: string }) => Promise<{ originals: Array<{ name: string; fullPath: string; size: number; modifiedAt: number }>; organized: Array<{ name: string; fullPath: string; size: number; modifiedAt: number }> }>;
+      openFolder: (targetPath: string) => Promise<unknown>;
+      deleteOrderFolder: (payload: { orderNumber: string; firstName?: string }) => Promise<{ deleted: boolean }>;
+    };
+  }
+}
+
 ﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
@@ -702,12 +717,20 @@ function Header() {
   const [theme, setTheme] = useState<'light' | 'dark'>(
     () => (localStorage.getItem('printqr-theme') as 'light' | 'dark') || 'light'
   );
+  const [accent, setAccent] = useState<'pink' | 'blue' | 'emerald' | 'violet'>(
+    () => (localStorage.getItem('pichiqr-accent') as 'pink' | 'blue' | 'emerald' | 'violet') || 'pink'
+  );
   const [installPrompt, setInstallPrompt] = useState<any>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem('printqr-theme', theme);
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.dataset.accent = accent;
+    localStorage.setItem('pichiqr-accent', accent);
+  }, [accent]);
 
   useEffect(() => {
     const handler = (event: Event) => {
@@ -730,10 +753,30 @@ function Header() {
         <span className="brandicon">
           <Printer size={19} />
         </span>
-        PrintQR
+        PichiQR
       </Link>
       <nav>
         <Link to="/admin">Shop admin</Link>
+        <div className="accent-picker" role="group" aria-label="Theme color">
+          {(
+            [
+              { id: 'pink', label: 'Pink', dot: '#d95b8c' },
+              { id: 'blue', label: 'Blue', dot: '#2563eb' },
+              { id: 'emerald', label: 'Green', dot: '#059669' },
+              { id: 'violet', label: 'Violet', dot: '#7c3aed' },
+            ] as const
+          ).map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`accent-dot ${accent === c.id ? 'active' : ''}`}
+              style={{ '--swatch': c.dot } as React.CSSProperties}
+              title={`${c.label} theme`}
+              aria-label={`${c.label} theme`}
+              onClick={() => setAccent(c.id)}
+            />
+          ))}
+        </div>
         <button
           type="button"
           className="nav-tool"
@@ -1559,6 +1602,33 @@ function ShopPage() {
     topAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  
+  useEffect(() => {
+    const api = (window as any).pichiqrDesktop;
+    if (!api?.onProtocolUrl) return;
+    return api.onProtocolUrl((rawUrl: string) => {
+      try {
+        const cleaned = String(rawUrl || '').trim();
+        let code = '';
+        const qMatch = cleaned.match(/[?&]order=(PQ-[A-Za-z0-9_-]+)/i);
+        if (qMatch?.[1]) code = qMatch[1].toUpperCase();
+        if (!code) {
+          const pMatch = cleaned.match(/(PQ-[A-Za-z0-9_-]+)/i);
+          if (pMatch?.[1]) code = pMatch[1].toUpperCase();
+        }
+        if (code) {
+          setOrderNo(code);
+          try {
+            localStorage.setItem('pichiqr_active_order', code);
+            const u = new URL(window.location.href);
+            u.searchParams.set('order', code);
+            window.history.replaceState({}, '', u.toString());
+          } catch {}
+        }
+      } catch {}
+    });
+  }, []);
+
   function handleSendAnother() {
     setOrderNo('');
     setMessage('');
@@ -1674,6 +1744,7 @@ function ShopPage() {
   const [prevOrderCodeInput, setPrevOrderCodeInput] = useState<string>('PQ-');
   const [prevOrderLoading, setPrevOrderLoading] = useState<boolean>(false);
   const [prevOrderStatus, setPrevOrderStatus] = useState<string>('');
+  const [isFileDropActive, setIsFileDropActive] = useState<boolean>(false);
   const [prevOrderPreview, setPrevOrderPreview] = useState<{
     orderNumber: string;
     customerName: string;
@@ -1846,6 +1917,91 @@ function ShopPage() {
       setPrevOrderStatus(err?.message || 'Could not look up previous order code.');
     } finally {
       setPrevOrderLoading(false);
+    }
+  }
+
+  
+  async function appendExtraFilesToExistingOrder() {
+    if (!shop || !prevOrderPreview || prevExtraFiles.length === 0) return;
+    setPrevSubmitting(true);
+    setPrevOrderStatus('');
+    try {
+      const targetOrderNo = prevOrderPreview.orderNumber;
+      const { data: ordRow, error: ordErr } = await supabase
+        .from('orders')
+        .select('id, order_number, customer_name, total_amount')
+        .eq('shop_id', shop.id)
+        .eq('order_number', targetOrderNo)
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (ordErr) throw ordErr;
+      if (!ordRow?.id) throw new Error(`Order ${targetOrderNo} was not found.`);
+
+      let addedTotal = 0;
+      for (const extra of prevExtraFiles) {
+        const isPdfFile = isPdf(extra);
+        const bytes = isPdfFile
+          ? new Uint8Array(await extra.arrayBuffer())
+          : await imageToA4Pdf(extra, 'portrait', false);
+        const blob = pdfBytesToBlob(bytes);
+        const safe = extra.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const outName = isPdfFile ? extra.name : `${safe}.pdf`;
+        const storagePath = `${shop.id}/${makeUploadId()}-${safe}.pdf`;
+
+        const { error: uErr } = await supabase.storage
+          .from('print-files')
+          .upload(storagePath, blob, { upsert: false, contentType: 'application/pdf' });
+        if (uErr) throw uErr;
+
+        if ((window as any).pichiqrDesktop?.isDesktop && (window as any).pichiqrDesktop?.saveOriginalFile) {
+          const reader = new FileReader();
+          const b64: string = await new Promise((resolve, reject) => {
+            reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          await (window as any).pichiqrDesktop.saveOriginalFile({
+            orderNumber: targetOrderNo,
+            firstName: prevOrderPreview.customerName || 'Customer',
+            fileName: outName,
+            base64Data: b64,
+          });
+        }
+
+        const unit = rate('color', 'single');
+        const line = unit * 1;
+        addedTotal += line;
+
+        const { error: insErr } = await supabase.from('order_items').insert({
+          order_id: ordRow.id,
+          file_name: outName,
+          file_path: storagePath,
+          print_type: 'color',
+          sides: 'single',
+          pages: 1,
+          copies: 1,
+          unit_price: unit,
+          line_total: line,
+        });
+        if (insErr) throw insErr;
+      }
+
+      const nextAmount = Number(ordRow.total_amount || 0) + addedTotal;
+      await supabase
+        .from('orders')
+        .update({ total_amount: nextAmount })
+        .eq('id', ordRow.id);
+
+      setOrderNo(targetOrderNo);
+      setPrevCustomerModalOpen(false);
+      setPrevOrderPreview(null);
+      setPrevExtraFiles([]);
+      setMessage(`Added ${prevExtraFiles.length} extra file(s) to existing order ${targetOrderNo}!`);
+    } catch (err: any) {
+      setPrevOrderStatus(err?.message || 'Could not append extra files to order.');
+    } finally {
+      setPrevSubmitting(false);
     }
   }
 
@@ -2430,6 +2586,14 @@ async function uploadFileResumableOrDirect(
                 >
                   {prevSubmitting ? 'Sending new order…' : 'Send as new order with old files'}
                 </button>
+                  <button
+                    type="button"
+                    className="btn secondary smallbtn"
+                    disabled={prevSubmitting || prevExtraFiles.length === 0}
+                    onClick={appendExtraFilesToExistingOrder}
+                  >
+                    {prevSubmitting ? 'Adding...' : `Add Extra Files to ${prevOrderPreview.orderNumber}`}
+                  </button>
               </div>
             )}
           </div>
@@ -3082,6 +3246,41 @@ function Admin() {
       return [];
     }
   });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('printqr_offline_entries', JSON.stringify(offlineEntries));
+    } catch {}
+  }, [offlineEntries]);
+
+  const nowDate = new Date();
+  const todayKey = nowDate.toISOString().slice(0, 10);
+  const monthKey = nowDate.toISOString().slice(0, 7);
+  const todayOfflineTotal = offlineEntries
+    .filter((e) => (e.created_at || '').slice(0, 10) === todayKey)
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const monthOfflineTotal = offlineEntries
+    .filter((e) => (e.created_at || '').slice(0, 7) === monthKey)
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+  const allOfflineTotal = offlineEntries.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+  const saveOfflineEntry = () => {
+    const val = Number(offlineAmountInput);
+    if (!Number.isFinite(val) || val <= 0) return;
+    const entry = {
+      id: `off_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      amount: Math.round(val * 100) / 100,
+      note: offlineNoteInput.trim() || 'Offline sale',
+      created_at: new Date().toISOString(),
+    };
+    setOfflineEntries((prev) => [entry, ...prev]);
+    setOfflineAmountInput('');
+    setOfflineNoteInput('');
+  };
+
+  const deleteOfflineEntry = (id: string) => {
+    setOfflineEntries((prev) => prev.filter((e) => e.id !== id));
+  };
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
   const [checkedOrderItems, setCheckedOrderItems] = useState<Record<string, string[]>>({});
   const [skippableAdOpen, setSkippableAdOpen] = useState<boolean>(false);
@@ -3095,6 +3294,23 @@ function Admin() {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [offlineHistoryOpen, setOfflineHistoryOpen] = useState(false);
+  const [fileRoutingMap, setFileRoutingMap] = useState<Record<string, 'pending' | 'quick' | 'advanced' | 'omitted'>>({});
+  const [returnOrderCode, setReturnOrderCode] = useState<string>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('order') || localStorage.getItem('pichiqr_last_order_code') || '';
+    } catch { return ''; }
+  });
+  const [previewDoc, setPreviewDoc] = useState<{
+    orderId: string;
+    itemId: string;
+    name: string;
+    filePath?: string;
+    url?: string;
+  } | null>(null);
+  const [previewSignedUrl, setPreviewSignedUrl] = useState<string>('');
+  const [lastSelectedItemId, setLastSelectedItemId] = useState<string | null>(null);
   const [hiddenDangerMenuOpen, setHiddenDangerMenuOpen] = useState(false);
   const [confirmPurgeAllFiles, setConfirmPurgeAllFiles] = useState(false);
   const [purgingAllFiles, setPurgingAllFiles] = useState(false);
@@ -3501,6 +3717,9 @@ function Admin() {
         .delete()
         .eq('id', order.id)
         .eq('shop_id', shop.id);
+      if (!deleteError && window.pichiqrDesktop?.deleteOrderFolder) {
+        await window.pichiqrDesktop.deleteOrderFolder({ orderNumber: order.order_number, firstName: info.displayName }).catch(() => {});
+      }
       if (deleteError) {
         setError(
           `The files were removed, but the order record could not be deleted. Please retry or contact support. ${deleteError.message}`
@@ -4109,7 +4328,10 @@ function Admin() {
       return d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
     })
     .reduce((sum, e) => sum + Number(e.amount), 0);
-  const allEarnings = activeEarnings.reduce((sum, e) => sum + Number(e.amount), 0);
+  const rawAllEarnings = activeEarnings.reduce((sum, e) => sum + Number(e.amount), 0);
+  const combinedTodayEarnings = todayEarnings + todayOfflineTotal;
+  const combinedMonthEarnings = monthEarnings + monthOfflineTotal;
+  const allEarnings = rawAllEarnings + allOfflineTotal;
   const url = `${window.location.origin}/s/${shop.slug}`;
 
   return (
@@ -4145,6 +4367,178 @@ function Admin() {
           </button>
         </div>
       </div>
+
+      <section className="panel" style={{ marginBottom: '16px', display: 'grid', gap: '14px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+          <div>
+            <b style={{ fontSize: '15px' }}>Offline Entry (Counter Sale)</b>
+            <p className="tiny muted" style={{ margin: '2px 0 0' }}>
+              Tap, type amount, and press Enter ? saves to History, Daily &amp; Monthly totals.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <div style={{ background: 'var(--pink-tint)', border: '1px solid rgba(217,91,140,.22)', borderRadius: '12px', padding: '8px 14px', textAlign: 'right' }}>
+              <span className="tiny muted" style={{ display: 'block', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' }}>Daily Offline</span>
+              <b style={{ fontSize: '20px', fontVariantNumeric: 'tabular-nums', color: 'var(--pink-deep)' }}>?{todayOfflineTotal.toFixed(0)}</b>
+            </div>
+            <div style={{ background: '#f7f8fb', border: '1px solid #e4e8f0', borderRadius: '12px', padding: '8px 14px', textAlign: 'right' }}>
+              <span className="tiny muted" style={{ display: 'block', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' }}>Monthly Offline</span>
+              <b style={{ fontSize: '20px', fontVariantNumeric: 'tabular-nums' }}>?{monthOfflineTotal.toFixed(0)}</b>
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <input
+            type="number"
+            inputMode="decimal"
+            min="1"
+            step="1"
+            placeholder="0"
+            value={offlineAmountInput}
+            onChange={(e) => setOfflineAmountInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                saveOfflineEntry();
+              }
+            }}
+            style={{
+              width: '180px',
+              height: '64px',
+              fontSize: '34px',
+              fontWeight: 800,
+              fontFamily: 'Manrope, sans-serif',
+              fontVariantNumeric: 'tabular-nums',
+              padding: '0 16px',
+              borderRadius: '14px',
+              border: '2px solid var(--pink)',
+              background: 'rgba(255,255,255,.92)',
+              color: '#172033',
+              outline: 'none',
+            }}
+          />
+          <input
+            type="text"
+            placeholder="Note (e.g. Xerox, Lamination, Print)"
+            value={offlineNoteInput}
+            onChange={(e) => setOfflineNoteInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                saveOfflineEntry();
+              }
+            }}
+            style={{
+              flex: '1 1 200px',
+              height: '64px',
+              fontSize: '15px',
+              padding: '0 14px',
+              borderRadius: '14px',
+              border: '1px solid #d9deea',
+              background: 'rgba(255,255,255,.85)',
+              outline: 'none',
+            }}
+          />
+          <button
+            type="button"
+            className="btn primary"
+            style={{ height: '64px', padding: '0 24px', fontSize: '16px', borderRadius: '14px' }}
+            onClick={saveOfflineEntry}
+          >
+            + Save Entry
+          </button>
+        </div>
+
+        {offlineEntries.length > 0 && (
+          <div style={{ borderTop: '1px solid #edf0f5', paddingTop: '10px', display: 'grid', gap: '6px' }}>
+            <button
+              type="button"
+              className="btn secondary smallbtn"
+              style={{ justifySelf: 'start' }}
+              onClick={() => setOfflineHistoryOpen((v) => !v)}
+            >
+              {offlineHistoryOpen ? 'Hide' : 'Show'} Recent History ({offlineEntries.length})
+            </button>
+            {offlineHistoryOpen && (
+              <div style={{ display: 'grid', gap: '6px', maxHeight: '190px', overflowY: 'auto', paddingTop: '4px' }}>
+            {offlineEntries.slice(0, 15).map((entry) => (
+              <div
+                key={entry.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '8px 12px',
+                  borderRadius: '10px',
+                  background: 'rgba(247,248,251,.85)',
+                  border: '1px solid #edf0f5',
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <b style={{ fontSize: '13px' }}>{entry.note}</b>
+                  <small className="muted" style={{ display: 'block', fontSize: '11px' }}>
+                    {new Date(entry.created_at).toLocaleString()}
+                  </small>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <b style={{ fontSize: '18px', fontVariantNumeric: 'tabular-nums', color: 'var(--pink-deep)' }}>
+                    ?{Number(entry.amount).toFixed(0)}
+                  </b>
+                  <button
+                    type="button"
+                    className="btn danger smallbtn"
+                    title="Delete entry"
+                    onClick={() => deleteOfflineEntry(entry.id)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+                </div>
+        )}
+</section>
+
+      {previewDoc && (
+        <section className="panel" style={{ marginBottom: '16px', display: 'grid', gap: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            <div>
+              <b style={{ fontSize: '14px' }}>Document Preview: {previewDoc.name}</b>
+              <small className="muted" style={{ display: 'block', fontSize: '11px' }}>
+                Hover or click any document to inspect before printing ? Hold Shift + click checkboxes to select a range
+              </small>
+            </div>
+            <button
+              type="button"
+              className="btn secondary smallbtn"
+              onClick={() => setPreviewDoc(null)}
+            >
+              Close Preview
+            </button>
+          </div>
+          {previewSignedUrl ? (
+            previewDoc.name.toLowerCase().endsWith('.pdf') ? (
+              <iframe
+                src={previewSignedUrl}
+                title={previewDoc.name}
+                style={{ width: '100%', height: '360px', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#fff' }}
+              />
+            ) : (
+              <img
+                src={previewSignedUrl}
+                alt={previewDoc.name}
+                style={{ maxWidth: '100%', maxHeight: '360px', objectFit: 'contain', borderRadius: '12px', border: '1px solid #e2e8f0', background: '#f8fafc' }}
+              />
+            )
+          ) : (
+            <p className="tiny muted" style={{ margin: 0 }}>Loading document preview...</p>
+          )}
+        </section>
+      )}
 
       <div className="dashgrid">
         <section className="panel qrpanel" ref={qrPosterRef}>
@@ -4201,11 +4595,17 @@ function Admin() {
                 </div>
                 <div>
                   <span>Today's earnings</span>
-                  <b>{money(todayEarnings)}</b>
+                  <div style={{ display: 'grid', gap: '2px' }}>
+                      <b>{money(combinedTodayEarnings)}</b>
+                      <small className="muted">Online {money(todayEarnings)} + Offline {money(todayOfflineTotal)}</small>
+                    </div>
                 </div>
                 <div>
                   <span>This month's earnings</span>
-                  <b>{money(monthEarnings)}</b>
+                  <div style={{ display: 'grid', gap: '2px' }}>
+                      <b>{money(combinedMonthEarnings)}</b>
+                      <small className="muted">Online {money(monthEarnings)} + Offline {money(monthOfflineTotal)}</small>
+                    </div>
                 </div>
                 <div>
                   <span>Earned since reset</span>
@@ -4526,15 +4926,61 @@ function Admin() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           {orderItems.length >= 2 && (
                             <input
-                              type="checkbox"
-                              aria-label={`Select ${item.file_name}`}
-                              checked={checkedIds.includes(item.id)}
-                              onChange={() => toggleMergeItem(o.id, item.id)}
-                            />
+      type="checkbox"
+      aria-label={`Select ${item.file_name}`}
+      checked={checkedIds.includes(item.id)}
+      onClick={(e) => {
+        if (e.shiftKey && lastSelectedItemId) {
+          e.preventDefault();
+          const ids = orderItems.map((it) => it.id);
+          const start = ids.indexOf(lastSelectedItemId);
+          const end = ids.indexOf(item.id);
+          if (start !== -1 && end !== -1) {
+            const [lo, hi] = start < end ? [start, end] : [end, start];
+            const rangeIds = ids.slice(lo, hi + 1);
+            setCheckedOrderItems((prev) => ({
+              ...prev,
+              [o.id]: Array.from(new Set([...(prev[o.id] || []), ...rangeIds])),
+            }));
+            setLastSelectedItemId(item.id);
+            return;
+          }
+        }
+        setLastSelectedItemId(item.id);
+        toggleMergeItem(o.id, item.id);
+        setPreviewDoc({
+          orderId: o.id,
+          itemId: item.id,
+          name: item.file_name,
+          filePath: item.file_path,
+        });
+      }}
+      onChange={() => {}}
+    />
                           )}
                           <div>
                             <FileText size={16} />
-                            <span>{item.file_name}</span>
+                            <span
+      style={{ cursor: 'pointer', fontWeight: previewDoc?.itemId === item.id ? 700 : 500, color: previewDoc?.itemId === item.id ? 'var(--pink-deep)' : 'inherit' }}
+      onMouseEnter={() =>
+        setPreviewDoc({
+          orderId: o.id,
+          itemId: item.id,
+          name: item.file_name,
+          filePath: item.file_path,
+        })
+      }
+      onClick={() =>
+        setPreviewDoc({
+          orderId: o.id,
+          itemId: item.id,
+          name: item.file_name,
+          filePath: item.file_path,
+        })
+      }
+    >
+      {item.file_name}
+    </span>
                             <small>
                               {item.pages} page(s) · {item.copies} copy(ies) ·{' '}
                               {item.sides === 'double' ? 'Double-side' : 'Single-side'} ·{' '}
@@ -4593,10 +5039,76 @@ function Admin() {
                             size={14}
                             style={{ verticalAlign: 'text-bottom', marginRight: '5px' }}
                           />
-                          Counter sheet & print workspace
-                          {checkedIds.length > 0 ? ` (${checkedIds.length} selected)` : ''}
+                          PichiQR Print Workspace
+                          {checkedIds.length > 0 ? ` ? ${checkedIds.length} selected` : ''}
                         </b>
-                        <Link to={`/organize/${o.id}`} className="btn secondary smallbtn" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}><Sparkles size={13} />Open in Organize</Link>
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <span className={`status ${o.status === 'completed' ? 'completed' : 'new'}`}>
+                            {o.status === 'completed' ? 'Printed' : 'Unprinted'}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn secondary smallbtn"
+                            onClick={() => updateOrderSheetOpts(o.id, { enabled: !sheetOpts.enabled })}
+                          >
+                            {sheetOpts.enabled ? 'Close Quick Print' : 'Quick Print'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn secondary smallbtn"
+                            onClick={() => {
+                              setFileRoutingMap((prev) => ({ ...prev, [o.id]: 'omitted' }));
+                            }}
+                          >
+                            Omit from Organize
+                          </button>
+                          <button
+                            type="button"
+                            className="btn secondary smallbtn"
+                            onClick={() => {
+                              setFileRoutingMap((prev) => ({ ...prev, [o.id]: 'quick' }));
+                              window.print();
+                            }}
+                          >
+                            Print at a Time
+                          </button>
+                          {fileRoutingMap[o.id] && (
+                            <span className="status new" style={{ pointerEvents: 'none', userSelect: 'none' }}>
+                              {fileRoutingMap[o.id] === 'omitted'
+                                ? 'OMITTED'
+                                : fileRoutingMap[o.id] === 'quick'
+                                ? 'IN QUICK PRINT'
+                                : fileRoutingMap[o.id] === 'advanced'
+                                ? 'IN ADVANCED PRINT'
+                                : 'NOT PRINTED YET'}
+                            </span>
+                          )}
+                          <Link
+                            to={`/organize/${o.id}`}
+                            className="btn primary smallbtn"
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                          >
+                            <Sparkles size={13} /> Advanced Print
+                          </Link>
+                          {window.pichiqrDesktop?.isDesktop && (
+                            <button
+                              type="button"
+                              className="btn secondary smallbtn"
+                              onClick={async () => {
+                                const info = parseCustomerDisplay(o.customer_name);
+                                const folderInfo = await window.pichiqrDesktop?.ensureOrderFolder({
+                                  orderNumber: o.order_number,
+                                  firstName: info.displayName,
+                                });
+                                if (folderInfo?.orderDir) {
+                                  await window.pichiqrDesktop?.openFolder(folderInfo.orderDir);
+                                }
+                              }}
+                            >
+                              Open Folder
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {sheetOpts.enabled && (

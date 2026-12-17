@@ -102,3 +102,39 @@ html[data-theme="dark"] .group-file-row span{color:#d5c3ce}
 html[data-theme="dark"] .group-file-row button{background:#2d202d;border-color:#463346;color:#f3e9ee}
 
 body{padding-bottom:92px}
+:root[data-accent="pink"] { --pink:#d95b8c; --pink-deep:#c24676; --pink-soft:#ffa6c9; --pink-tint:#fff0f6; --pink-ring:rgba(217,91,140,.18); }
+:root[data-accent="blue"] { --pink:#2563eb; --pink-deep:#1d4ed8; --pink-soft:#93c5fd; --pink-tint:#eff6ff; --pink-ring:rgba(37,99,235,.18); }
+:root[data-accent="emerald"] { --pink:#059669; --pink-deep:#047857; --pink-soft:#6ee7b7; --pink-tint:#ecfdf5; --pink-ring:rgba(5,150,105,.18); }
+:root[data-accent="violet"] { --pink:#7c3aed; --pink-deep:#6d28d9; --pink-soft:#c4b5fd; --pink-tint:#f5f3ff; --pink-ring:rgba(124,58,237,.18); }
+.accent-picker { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:999px; background:rgba(255,255,255,.65); border:1px solid #e5e9f2; }
+.accent-dot { width:14px; height:14px; border-radius:50%; border:2px solid transparent; background:var(--swatch); cursor:pointer; padding:0; transition:transform .15s ease, box-shadow .15s ease; }
+.accent-dot.active { border-color:#172033; transform:scale(1.15); box-shadow:0 0 0 2px rgba(255,255,255,.9); }
+
+:root[data-accent="pink"] { --pink:#d95b8c; --pink-deep:#c24676; --pink-soft:#ffa6c9; --pink-tint:#fff0f6; --pink-ring:rgba(217,91,140,.22); }
+:root[data-accent="blue"] { --pink:#2563eb; --pink-deep:#1d4ed8; --pink-soft:#93c5fd; --pink-tint:#eff6ff; --pink-ring:rgba(37,99,235,.22); }
+:root[data-accent="emerald"] { --pink:#059669; --pink-deep:#047857; --pink-soft:#6ee7b7; --pink-tint:#ecfdf5; --pink-ring:rgba(5,150,105,.22); }
+:root[data-accent="violet"] { --pink:#7c3aed; --pink-deep:#6d28d9; --pink-soft:#c4b5fd; --pink-tint:#f5f3ff; --pink-ring:rgba(124,58,237,.22); }
+
+.btn.primary {
+  background: var(--pink);
+  border-color: var(--pink-deep);
+  color: #fff;
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--pink-deep);
+}
+.btn.secondary {
+  border-color: var(--pink-ring);
+}
+.btn.secondary:hover:not(:disabled) {
+  background: var(--pink-tint);
+  border-color: var(--pink);
+  color: var(--pink-deep);
+}
+.status.new {
+  background: var(--pink-tint);
+  color: var(--pink-deep);
+  border: 1px solid var(--pink-ring);
+  pointer-events: none;
+  user-select: none;
+}
