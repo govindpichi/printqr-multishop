@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export interface StudioSourceFile {
@@ -82,11 +82,11 @@ function makeUid(): string {
 }
 
 function isImageFile(name: string): boolean {
-  return /.(png|jpe?g|webp|gif|bmp|svg)$/i.test(name);
+  return /\.(png|jpe?g|webp|gif|bmp|svg)$/i.test(name);
 }
 
 function isPdfFile(name: string): boolean {
-  return /.pdf$/i.test(name);
+  return /\.pdf$/i.test(name);
 }
 
 function escapeHtml(value: string): string {
@@ -2030,3 +2030,4 @@ const handleDropMediaToPage = useCallback(
 };
 
 export default PrintStudio;
+

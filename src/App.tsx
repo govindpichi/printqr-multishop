@@ -1,4 +1,4 @@
-declare global {
+﻿declare global {
   interface Window {
     pichiqrDesktop?: {
       isDesktop?: boolean;
@@ -1475,6 +1475,7 @@ function ShopPage() {
   const [duplicateCount, setDuplicateCount] = useState(0);
   const [bulkCopiesValue, setBulkCopiesValue] = useState('1');
   const [orderNo, setOrderNo] = useState('');
+  const [trackingToken, setTrackingToken] = useState('');
   const [placedTotal, setPlacedTotal] = useState(0);
   const [placedIsService, setPlacedIsService] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'upi' | 'counter'>('counter');
@@ -1515,61 +1516,44 @@ function ShopPage() {
   }, [slug]);
 
   useEffect(() => {
-    if (!configured || !orderNo || !shop) return;
+    if (!configured || !orderNo || !shop || !trackingToken) return;
     let active = true;
 
     const checkApproval = async () => {
-      const { data } = await supabase
-        .from('orders')
-        .select('total,payment_status,status')
-        .eq('shop_id', shop.id)
-        .eq('order_number', orderNo)
-        .maybeSingle();
-      if (!active || !data) return;
+      const { data, error } = await supabase.rpc(
+        'get_customer_order_tracking',
+        {
+          p_shop_id: shop.id,
+          p_order_number: orderNo,
+          p_tracking_token: trackingToken,
+        }
+      );
+
+      if (!active || error || !data) return;
+
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row) return;
+
       if (
-        data.status === 'processing' ||
-        data.status === 'completed' ||
-        data.payment_status === 'paid'
+        row.status === 'processing' ||
+        row.status === 'completed' ||
+        row.payment_status === 'paid'
       ) {
-        setApprovedAmount(Number(data.total));
+        setApprovedAmount(Number(row.total));
       }
     };
 
     void checkApproval();
+
     const interval = window.setInterval(() => {
       void checkApproval();
     }, 5000);
 
-    const channel = supabase
-      .channel(`customer-order-${orderNo}`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'orders',
-          filter: `order_number=eq.${orderNo}`,
-        },
-        (payload: any) => {
-          if (!active || !payload?.new) return;
-          const row = payload.new;
-          if (
-            row.status === 'processing' ||
-            row.status === 'completed' ||
-            row.payment_status === 'paid'
-          ) {
-            setApprovedAmount(Number(row.total));
-          }
-        }
-      )
-      .subscribe();
-
     return () => {
       active = false;
       window.clearInterval(interval);
-      supabase.removeChannel(channel);
     };
-  }, [orderNo, shop]);
+  }, [orderNo, shop, trackingToken]);
 
   useEffect(() => {
     const current = entries[previewIndex];
@@ -1604,30 +1588,37 @@ function ShopPage() {
 
   
   useEffect(() => {
-    const api = (window as any).pichiqrDesktop;
-    if (!api?.onProtocolUrl) return;
-    return api.onProtocolUrl((rawUrl: string) => {
+    const applyTrackingUrl = (rawUrl: string) => {
       try {
-        const cleaned = String(rawUrl || '').trim();
-        let code = '';
-        const qMatch = cleaned.match(/[?&]order=(PQ-[A-Za-z0-9_-]+)/i);
-        if (qMatch?.[1]) code = qMatch[1].toUpperCase();
-        if (!code) {
-          const pMatch = cleaned.match(/(PQ-[A-Za-z0-9_-]+)/i);
-          if (pMatch?.[1]) code = pMatch[1].toUpperCase();
-        }
-        if (code) {
-          setOrderNo(code);
-          try {
-            localStorage.setItem('pichiqr_active_order', code);
-            const u = new URL(window.location.href);
-            u.searchParams.set('order', code);
-            window.history.replaceState({}, '', u.toString());
-          } catch {}
+        const u = new URL(rawUrl, window.location.href);
+        const code = (u.searchParams.get('order') || '').match(/^PQ-[A-Za-z0-9_-]+$/i)?.[0];
+        const token = u.hash.match(/(?:^#|[&#])track=([a-f0-9]{64})(?:&|$)/i)?.[1];
+
+        if (code && token) {
+          const normalizedCode = code.toUpperCase();
+          setOrderNo(normalizedCode);
+          setTrackingToken(token.toLowerCase());
+          localStorage.setItem('pichiqr_active_order', normalizedCode);
+
+          if (shop?.id) {
+            localStorage.setItem(
+              `pichiqr_tracking_${shop.id}_${normalizedCode}`,
+              token.toLowerCase()
+            );
+          }
         }
       } catch {}
+    };
+
+    applyTrackingUrl(window.location.href);
+
+    const api = (window as any).pichiqrDesktop;
+    if (!api?.onProtocolUrl) return;
+
+    return api.onProtocolUrl((rawUrl: string) => {
+      applyTrackingUrl(String(rawUrl || '').trim());
     });
-  }, []);
+  }, [shop?.id]);
 
   function handleSendAnother() {
     setOrderNo('');
@@ -1864,221 +1855,23 @@ function ShopPage() {
   }
 
   async function lookupPreviousOrderByCode() {
-    if (!shop) return;
-    const cleaned = prevOrderCodeInput.trim().toUpperCase();
-    if (!cleaned || cleaned === 'PQ-') {
-      setPrevOrderStatus('Enter a previous order code like PQ-4332033.');
-      return;
-    }
-    setPrevOrderLoading(true);
-    setPrevOrderStatus('');
     setPrevOrderPreview(null);
-    try {
-      const { data: ord, error: ordErr } = await supabase
-        .from('orders')
-        .select('id, order_number, customer_name, created_at')
-        .eq('shop_id', shop.id)
-        .eq('order_number', cleaned)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (ordErr) throw ordErr;
-      if (!ord?.id) {
-        setPrevOrderStatus(`No previous order found for code "${cleaned}".`);
-        return;
-      }
-
-      const { data: oldItems, error: itemsErr } = await supabase
-        .from('order_items')
-        .select('file_name, file_path, print_type, sides, pages, copies, unit_price, line_total')
-        .eq('order_id', ord.id);
-      if (itemsErr) throw itemsErr;
-
-      const normalizedItems = (oldItems || []).map((it: any) => ({
-        file_name: it.file_name || 'document.pdf',
-        file_path: it.file_path || '',
-        print_type: (it.print_type === 'color' ? 'color' : 'bw') as 'bw' | 'color',
-        sides: (it.sides === 'double' ? 'double' : 'single') as 'single' | 'double',
-        pages: Number(it.pages) || 1,
-        copies: Number(it.copies) || 1,
-        unit_price: Number(it.unit_price) || 0,
-        line_total: Number(it.line_total) || 0,
-      }));
-
-      setPrevOrderPreview({
-        orderNumber: ord.order_number,
-        customerName: ord.customer_name || 'Previous Customer',
-        items: normalizedItems,
-      });
-      setPrevOrderStatus(
-        `Found order ${ord.order_number} with ${normalizedItems.length} previous file(s). You can send them again as a new order.`
-      );
-    } catch (err: any) {
-      setPrevOrderStatus(err?.message || 'Could not look up previous order code.');
-    } finally {
-      setPrevOrderLoading(false);
-    }
+    setPrevOrderStatus(
+      'Secure previous-order recovery is being updated. Please use your original private tracking link.'
+    );
   }
 
-  
   async function appendExtraFilesToExistingOrder() {
-    if (!shop || !prevOrderPreview || prevExtraFiles.length === 0) return;
-    setPrevSubmitting(true);
-    setPrevOrderStatus('');
-    try {
-      const targetOrderNo = prevOrderPreview.orderNumber;
-      const { data: ordRow, error: ordErr } = await supabase
-        .from('orders')
-        .select('id, order_number, customer_name, total_amount')
-        .eq('shop_id', shop.id)
-        .eq('order_number', targetOrderNo)
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (ordErr) throw ordErr;
-      if (!ordRow?.id) throw new Error(`Order ${targetOrderNo} was not found.`);
-
-      let addedTotal = 0;
-      for (const extra of prevExtraFiles) {
-        const isPdfFile = isPdf(extra);
-        const bytes = isPdfFile
-          ? new Uint8Array(await extra.arrayBuffer())
-          : await imageToA4Pdf(extra, 'portrait', false);
-        const blob = pdfBytesToBlob(bytes);
-        const safe = extra.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const outName = isPdfFile ? extra.name : `${safe}.pdf`;
-        const storagePath = `${shop.id}/${makeUploadId()}-${safe}.pdf`;
-
-        const { error: uErr } = await supabase.storage
-          .from('print-files')
-          .upload(storagePath, blob, { upsert: false, contentType: 'application/pdf' });
-        if (uErr) throw uErr;
-
-        if ((window as any).pichiqrDesktop?.isDesktop && (window as any).pichiqrDesktop?.saveOriginalFile) {
-          const reader = new FileReader();
-          const b64: string = await new Promise((resolve, reject) => {
-            reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
-          await (window as any).pichiqrDesktop.saveOriginalFile({
-            orderNumber: targetOrderNo,
-            firstName: prevOrderPreview.customerName || 'Customer',
-            fileName: outName,
-            base64Data: b64,
-          });
-        }
-
-        const unit = rate('color', 'single');
-        const line = unit * 1;
-        addedTotal += line;
-
-        const { error: insErr } = await supabase.from('order_items').insert({
-          order_id: ordRow.id,
-          file_name: outName,
-          file_path: storagePath,
-          print_type: 'color',
-          sides: 'single',
-          pages: 1,
-          copies: 1,
-          unit_price: unit,
-          line_total: line,
-        });
-        if (insErr) throw insErr;
-      }
-
-      const nextAmount = Number(ordRow.total_amount || 0) + addedTotal;
-      await supabase
-        .from('orders')
-        .update({ total_amount: nextAmount })
-        .eq('id', ordRow.id);
-
-      setOrderNo(targetOrderNo);
-      setPrevCustomerModalOpen(false);
-      setPrevOrderPreview(null);
-      setPrevExtraFiles([]);
-      setMessage(`Added ${prevExtraFiles.length} extra file(s) to existing order ${targetOrderNo}!`);
-    } catch (err: any) {
-      setPrevOrderStatus(err?.message || 'Could not append extra files to order.');
-    } finally {
-      setPrevSubmitting(false);
-    }
+    setPrevOrderStatus(
+      'Adding files to previous orders is temporarily unavailable while secure recovery is being updated.'
+    );
   }
 
   async function submitPreviousCustomerReorder() {
-    if (!shop || !prevOrderPreview) return;
-    setPrevSubmitting(true);
-    setPrevOrderStatus('');
-    try {
-      const combinedRows = prevOrderPreview.items.map((it) => ({
-        file_name: it.file_name,
-        file_path: it.file_path,
-        print_type: it.print_type,
-        sides: it.sides,
-        pages: it.pages,
-        copies: it.copies,
-        unit_price: it.unit_price,
-        line_total: it.line_total,
-      }));
-
-      for (const extra of prevExtraFiles) {
-        const isPdfFile = isPdf(extra);
-        const bytes = isPdfFile
-          ? new Uint8Array(await extra.arrayBuffer())
-          : await imageToA4Pdf(extra, 'portrait', false);
-        const blob = pdfBytesToBlob(bytes);
-        const safe = extra.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const outName = isPdfFile ? extra.name : `${safe}.pdf`;
-        const storagePath = `${shop.id}/${makeUploadId()}-${safe}.pdf`;
-        const { error: uErr } = await supabase.storage
-          .from('print-files')
-          .upload(storagePath, blob, { upsert: false, contentType: 'application/pdf' });
-        if (uErr) throw uErr;
-        const unit = rate('color', 'single');
-        const line = unit * 1;
-        combinedRows.push({
-          file_name: outName,
-          file_path: storagePath,
-          print_type: 'color',
-          sides: 'single',
-          pages: 1,
-          copies: 1,
-          unit_price: unit,
-          line_total: line,
-        });
-      }
-
-      const newOrderNumber = `PQ-${Date.now().toString().slice(-7)}`;
-      const encodedName = encodeCustomerNameForRpc(
-        `${name.trim() || 'Returning Customer'} (Reorder from ${prevOrderPreview.orderNumber})`,
-        'print',
-        serviceKind,
-        `Reorder from ${prevOrderPreview.orderNumber}`
-      );
-
-      const { data: newOrderId, error } = await supabase.rpc('submit_customer_order', {
-        p_shop_id: shop.id,
-        p_order_number: newOrderNumber,
-        p_customer_name: encodedName,
-        p_customer_phone: null,
-        p_payment_method: paymentMethod,
-        p_items: combinedRows,
-      });
-      if (error) throw error;
-      if (!newOrderId) throw new Error('Could not create new reorder.');
-
-      setOrderNo(newOrderNumber);
-      setPrevCustomerModalOpen(false);
-      setPrevOrderPreview(null);
-      setPrevExtraFiles([]);
-      setMessage(`New reorder ${newOrderNumber} submitted with old files!`);
-    } catch (err: any) {
-      setPrevOrderStatus(err?.message || 'Failed to submit previous customer reorder.');
-    } finally {
-      setPrevSubmitting(false);
-    }
+    setPrevOrderStatus(
+      'Reordering previous files is temporarily unavailable while secure file recovery is being updated.'
+    );
   }
-
   function applyPrintTypeToSelected(nextType: 'bw' | 'color') {
     if (selectedFileIds.length === 0) return;
     setEntries((old) =>
@@ -2243,19 +2036,30 @@ async function uploadFileResumableOrDirect(
       const orderNumber = `PQ-${Date.now().toString().slice(-7)}`;
       const encodedName = encodeCustomerNameForRpc(name, mode, serviceKind, serviceNote);
       const effectivePayment = mode === 'service' ? 'counter' : paymentMethod;
-      const { data: orderId, error } = await supabase.rpc('submit_customer_order', {
+
+      const tokenBytes = new Uint8Array(32);
+      crypto.getRandomValues(tokenBytes);
+      const newTrackingToken = Array.from(tokenBytes, b =>
+        b.toString(16).padStart(2, '0')
+      ).join('');
+
+      const { data: orderId, error } = await supabase.rpc('submit_customer_order_with_tracking', {
         p_shop_id: shop.id,
         p_order_number: orderNumber,
         p_customer_name: encodedName,
         p_customer_phone: null,
         p_payment_method: effectivePayment,
         p_items: rows,
+        p_tracking_token: newTrackingToken,
       });
       if (error) throw error;
       if (!orderId) {
         throw new Error('The shop did not return an order confirmation. Please try again.');
       }
       setOrderNo(orderNumber);
+      setTrackingToken(newTrackingToken);
+      localStorage.setItem(`pichiqr_tracking_${shop.id}_${orderNumber}`, newTrackingToken);
+      localStorage.setItem('pichiqr_active_order', orderNumber);
       setPlacedTotal(total);
       setApprovedAmount(null);
       setPlacedIsService(mode === 'service');
@@ -2287,7 +2091,8 @@ async function uploadFileResumableOrDirect(
       : `PrintQR Order (${shop?.name || 'Shop'})\nOrder No: ${orderNo}\nCustomer: ${customerLabel}\nAmount: ${money(
           finalAmt
         )}\nPayment: ${paymentMethod === 'upi' ? 'UPI' : 'Cash at counter'}`;
-    const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(summary)}`;
+    const trackingLink = `${window.location.origin}${window.location.pathname}?order=${encodeURIComponent(orderNo)}#track=${trackingToken}`;
+    const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(`${summary}\nTrack your order: ${trackingLink}`)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
@@ -5782,3 +5587,9 @@ export default function App() {
     </>
   );
 }
+
+
+
+
+
+
