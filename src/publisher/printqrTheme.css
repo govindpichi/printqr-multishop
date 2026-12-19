@@ -1,0 +1,133 @@
+﻿:root {
+  --pq-bg: #f6f8fb;
+  --pq-surface: #ffffff;
+  --pq-surface-2: #f1f5f9;
+  --pq-ink: #0f172a;
+  --pq-muted: #475569;
+  --pq-border: #e2e8f0;
+  --pq-accent: #2563eb;
+  --pq-accent-soft: #eff6ff;
+  --pq-warn-bg: #fffbeb;
+  --pq-warn-ink: #92400e;
+  --pq-radius: 12px;
+  --pq-shadow: 0 20px 50px rgba(15, 23, 42, 0.16);
+}
+
+.pq-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(6px);
+  z-index: 9990;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.pq-drawer {
+  width: min(1080px, 100%);
+  height: 100%;
+  background: var(--pq-bg);
+  color: var(--pq-ink);
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--pq-shadow);
+  overflow: hidden;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+}
+
+.pq-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  background: var(--pq-surface);
+  border-bottom: 1px solid var(--pq-border);
+}
+
+.pq-btn {
+  appearance: none;
+  border: 1px solid var(--pq-border);
+  background: var(--pq-surface);
+  color: var(--pq-ink);
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.pq-btn:hover:not(:disabled) {
+  background: var(--pq-surface-2);
+  border-color: #cbd5e1;
+}
+
+.pq-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.pq-btn-primary {
+  background: var(--pq-accent);
+  color: #ffffff;
+  border-color: var(--pq-accent);
+}
+
+.pq-btn-primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.pq-body {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 820px) {
+  .pq-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: 42% 58%;
+  }
+}
+
+.pq-sidebar {
+  background: var(--pq-surface);
+  border-right: 1px solid var(--pq-border);
+  padding: 14px;
+  overflow-y: auto;
+  padding-bottom: 84px;
+}
+
+.pq-main {
+  padding: 16px;
+  overflow-y: auto;
+  padding-bottom: 84px;
+}
+
+.pq-card {
+  background: var(--pq-surface);
+  border: 1px solid var(--pq-border);
+  border-radius: var(--pq-radius);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+}
+
+.pq-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--pq-surface-2);
+  color: var(--pq-muted);
+}
+
+.pq-pill-warn {
+  background: var(--pq-warn-bg);
+  color: var(--pq-warn-ink);
+}

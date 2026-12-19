@@ -1,5 +1,7 @@
-﻿import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+﻿import './publisher/printqrTheme.css';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { PublisherDrawer, type SourceAsset } from './publisher';
 
 export interface StudioSourceFile {
   id: string;
@@ -130,7 +132,67 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
   const [selectedPdfPages, setSelectedPdfPages] = useState<number[]>([1]);
   const [pdfTargetPageNum, setPdfTargetPageNum] = useState<number>(1);
 
+  const showNotice = useCallback((msg: string) => {
+    setStatusMessage(msg);
+  }, []);
+
   const canvasRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Bounded in-memory history for safe editing. The existing draft autosave
+  // remains the recovery source; history is intentionally session-local.
+  const undoStackRef = useRef<SheetPage[][]>([]);
+  const redoStackRef = useRef<SheetPage[][]>([]);
+  const previousPagesRef = useRef<SheetPage[]>(pages);
+  const skipHistoryRef = useRef(false);
+
+  useEffect(() => {
+    if (skipHistoryRef.current) {
+      skipHistoryRef.current = false;
+      previousPagesRef.current = pages;
+      return;
+    }
+    const before = previousPagesRef.current;
+    if (JSON.stringify(before) !== JSON.stringify(pages)) {
+      undoStackRef.current = [...undoStackRef.current, before].slice(-60);
+      redoStackRef.current = [];
+      previousPagesRef.current = pages;
+    }
+  }, [pages]);
+
+  const undoEdit = useCallback(() => {
+    const previous = undoStackRef.current.pop();
+    if (!previous) return;
+    redoStackRef.current.push(pages);
+    skipHistoryRef.current = true;
+    setPages(previous);
+    setActivePageId(previous.find((page) => page.id === activePageId)?.id || previous[0]?.id || 'page_1');
+    showNotice('Undo');
+  }, [pages, activePageId, showNotice]);
+
+  const redoEdit = useCallback(() => {
+    const next = redoStackRef.current.pop();
+    if (!next) return;
+    undoStackRef.current.push(pages);
+    skipHistoryRef.current = true;
+    setPages(next);
+    setActivePageId(next.find((page) => page.id === activePageId)?.id || next[0]?.id || 'page_1');
+    showNotice('Redo');
+  }, [pages, activePageId, showNotice]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+      if (typing || !(event.ctrlKey || event.metaKey)) return;
+      if (event.key.toLowerCase() === 'z' && !event.shiftKey) {
+        event.preventDefault(); undoEdit();
+      } else if (event.key.toLowerCase() === 'y' || (event.key.toLowerCase() === 'z' && event.shiftKey)) {
+        event.preventDefault(); redoEdit();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoEdit, redoEdit]);
 
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
   const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
@@ -289,10 +351,6 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
     }
     return count;
   }, [pages]);
-
-  const showNotice = useCallback((msg: string) => {
-    setStatusMessage(msg);
-  }, []);
 
   const addPlacedItemToPage = useCallback(
     (
@@ -837,11 +895,13 @@ const handleDropMediaToPage = useCallback(
             </span>
           )}
           <span style={{ fontSize: '11px', color: '#475569' }}>
-            B&W: ?{bwRate} ? Color: ?{colorRate} ? Unprinted: {unprintedCount}
+            B&W: ₹{bwRate} · Color: ₹{colorRate} · Unprinted: {unprintedCount}
           </span>
         </div>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+          <button type="button" onClick={undoEdit} disabled={undoStackRef.current.length === 0} title="Undo (Ctrl+Z)" style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #dbe2ea', background: '#fff', cursor: 'pointer', fontSize: '12px' }}>↶ Undo</button>
+          <button type="button" onClick={redoEdit} disabled={redoStackRef.current.length === 0} title="Redo (Ctrl+Y)" style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #dbe2ea', background: '#fff', cursor: 'pointer', fontSize: '12px' }}>↷ Redo</button>
           <label style={{ fontSize: '12px', color: '#475569' }}>
             Paper:{' '}
             <select
@@ -2030,4 +2090,7 @@ const handleDropMediaToPage = useCallback(
 };
 
 export default PrintStudio;
+
+
+
 

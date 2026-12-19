@@ -1,4 +1,6 @@
-﻿export interface PreflightCheckItem {
+﻿export type FileStatus = 'converting' | 'ready' | 'error';
+
+export interface PreflightCheckItem {
   name: string;
   size: number;
   pageCount: number;
