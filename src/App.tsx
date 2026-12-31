@@ -5622,3 +5622,19 @@ export default function App(
 
 
 
+
+export function gateNativePrintResult(res: { ok?: boolean } | null | undefined): "Printed" | "Needs Confirmation" {
+  return canMarkJobPrinted(res) ? "Printed" : "Needs Confirmation";
+}
+
+export type EditorScopeMode = "selected" | "all" | "except_omitted";
+export function handoffScopeToAdvancedEdit(params: { mode: EditorScopeMode; allIds: string[]; selectedIds: string[]; omittedIds: string[] }): string[] {
+  const omitted = new Set(params.omittedIds);
+  const items = params.allIds.filter((id) => !omitted.has(id)).map((id) => ({ id }));
+  const resolved = resolveScopeOrderIds(items, params.selectedIds, params.mode as any);
+  return resolved.map((entry: any) => (typeof entry === "string" ? entry : entry.id));
+}
+
+export function buildMarqueeSelectionIds(ids: string[], activeIds: string[], additive = false): string[] {
+  return additive ? Array.from(new Set([...activeIds, ...ids])) : Array.from(new Set(ids));
+}

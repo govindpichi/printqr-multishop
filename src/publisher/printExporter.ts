@@ -182,3 +182,17 @@ export async function compileSheetsToPdfBase64(
     return "";
   }
 }
+
+export const WATERMARK_FREE_EXPORT = { watermark: false, pageNumberPlacement: "top-center" as const };
+
+export function assertNativeBridgePrintResult(result: { ok?: boolean } | null | undefined): boolean {
+  return result?.ok === true;
+}
+
+export function normalizeExportOptions<T extends Record<string, unknown>>(opts?: T) {
+  return {
+    ...(opts ?? {}),
+    watermark: false,
+    pageNumberPlacement: "top-center" as const,
+  };
+}

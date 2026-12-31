@@ -526,3 +526,36 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
 export function assertNativePrintOk(res: { ok?: boolean } | null | undefined): boolean {
   return res?.ok === true;
 }
+
+export async function runGatedMultiFilePrint<T extends { id: string }>(
+  items: T[],
+  printOne: (item: T) => Promise<{ ok?: boolean } | null | undefined>
+): Promise<{ state: QueueHoldState; status: "Printed" | "Needs Confirmation"; completedIds: string[]; failedId?: string }> {
+  let queue = createManualQueue(items.map((i) => i.id));
+  const completedIds: string[] = [];
+  for (const item of items) {
+    const res = await printOne(item);
+    const ok = canMarkJobPrinted(res);
+    if (!ok) {
+      return { state: { ...queue, waitingForOperator: true }, status: "Needs Confirmation", completedIds, failedId: item.id };
+    }
+    completedIds.push(item.id);
+    queue = advanceQueueAfterConfirmedPrint(queue, ok);
+  }
+  return { state: releaseOperatorHold(queue), status: "Printed", completedIds };
+}
+
+export function renderMediaBinThumbnail(file: { name: string; mime?: string; previewUrl?: string | null }) {
+  return <MediaBinPreview name={file.name} mime={file.mime} previewUrl={file.previewUrl} />;
+}
+
+export async function printCompiledPdfGated(
+  payload: unknown,
+  bridge?: { printCompiledPdf?: (p: unknown) => Promise<{ ok?: boolean } | null | undefined> }
+): Promise<{ ok: boolean; status: "Printed" | "Needs Confirmation" }> {
+  const fn = bridge?.printCompiledPdf ?? (window as any)?.pichiqrDesktop?.printCompiledPdf;
+  if (typeof fn !== "function") return { ok: false, status: "Needs Confirmation" };
+  const res = await fn(payload);
+  const ok = canMarkJobPrinted(res);
+  return { ok, status: ok ? "Printed" : "Needs Confirmation" };
+}

@@ -235,3 +235,28 @@ export interface SpreadCanvasTools {
   allowDeletePage: boolean;
   nonPrintingSourceIds: string[];
 }
+
+export function applySpreadDropMove(params: { pageId: string; nonPrintingSourceIds: string[] }) {
+  return {
+    placedPageId: params.pageId,
+    nonPrintingSourceIds: Array.from(new Set([...params.nonPrintingSourceIds, params.pageId])),
+    watermark: null,
+    pageNumberPosition: "top-center" as const,
+  };
+}
+
+export interface SpreadPlacementState {
+  mode: "single" | "dual";
+  nonPrintingSourceIds: string[];
+  deletedPageIds: string[];
+  pageNumberPosition: "top-center";
+  watermark: false;
+}
+
+export function filterPrintableSpreadPages<T extends { id: string }>(
+  pages: T[],
+  state: SpreadPlacementState
+): T[] {
+  const blocked = new Set([...state.nonPrintingSourceIds, ...state.deletedPageIds]);
+  return pages.filter((p) => !blocked.has(p.id));
+}

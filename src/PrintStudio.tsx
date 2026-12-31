@@ -2083,3 +2083,11 @@ export default PrintStudio;
 
 
 
+
+export const STUDIO_SPREAD_MODES = ["single", "dual"] as const;
+export type StudioSpreadMode = (typeof STUDIO_SPREAD_MODES)[number];
+
+export type AutoSpreadMode = "single" | "dual";
+export function toggleAutoSpreadMode(current: AutoSpreadMode): AutoSpreadMode {
+  return current === "single" ? "dual" : "single";
+}
