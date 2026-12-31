@@ -129,10 +129,25 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
     setSendingPct(20);
     setNotice(`Sending ${targetSheets.length} sheet(s) (${scope})...`);
     void (async () => {
+      const snap = workspace.history.present;
+      const crops = snap.crops ?? [];
+      const assets = snap.assets ?? [];
       const pdfBase64 = await compileSheetsToPdfBase64(
         targetSheets.length,
         workspace.paperSize,
-        (targetSheets ?? []).map((_, idx) => ({ label: `PrintQR Sheet ${idx + 1} (${workspace.paperSize})` }))
+        (targetSheets ?? []).map((sheet, idx) => {
+          const firstId = sheet?.front?.itemIds?.[0] ?? sheet?.back?.itemIds?.[0];
+          const crop = firstId ? crops.find((c) => c.id === firstId) : undefined;
+          const asset = crop ? assets.find((a) => a.id === crop.sourceAssetId) : undefined;
+          const imageDataUrl =
+            typeof asset?.url === "string" && /^data:image\//i.test(asset.url)
+              ? asset.url
+              : undefined;
+          return {
+            label: crop?.label ?? `PrintQR Sheet ${idx + 1} (${workspace.paperSize})`,
+            imageDataUrl,
+          };
+        })
       );
       return runDesktopPrintJob(
         {
