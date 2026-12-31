@@ -1,3 +1,4 @@
+import { PressroomBar } from "./publisher/PressroomBar";
 ﻿import './publisher/printqrTheme.css';
 import { createManualQueue, advanceQueueAfterConfirmedPrint, releaseOperatorHold, formatTopCenterPageNumber, type QueueHoldState } from "./publisher/pressroomGate";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';

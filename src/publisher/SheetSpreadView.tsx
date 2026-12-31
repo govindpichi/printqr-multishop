@@ -227,3 +227,11 @@ export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({
     </div>
   );
 };
+export interface SpreadCanvasTools {
+  mode: "single" | "dual";
+  allowMove: boolean;
+  allowCrop: boolean;
+  allowZoom: boolean;
+  allowDeletePage: boolean;
+  nonPrintingSourceIds: string[];
+}

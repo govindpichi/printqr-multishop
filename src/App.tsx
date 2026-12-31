@@ -1,3 +1,4 @@
+import { resolveScopeOrderIds, canMarkJobPrinted } from "./publisher/pressroomGate";
 import { detectDocKind, getThumbnailCacheKey, MAC_STYLE_ICON_PATHS } from "./publisher/mediaPreviewIcons";
 import { runQuickPrintFullPower } from "./publisher/quickPrintRunner";
 ﻿declare global {

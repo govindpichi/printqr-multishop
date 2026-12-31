@@ -523,3 +523,6 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
     </div>
   );
 };
+export function assertNativePrintOk(res: { ok?: boolean } | null | undefined): boolean {
+  return res?.ok === true;
+}
