@@ -9,7 +9,8 @@
     "preview": "vite preview --host 0.0.0.0",
     "desktop:dev": "concurrently \"vite --host 0.0.0.0\" \"wait-on http://localhost:5173 && electron .\"",
     "typecheck": "tsc --noEmit",
-    "check": "tsc --noEmit && npm run build"
+    "check": "tsc --noEmit && npm run build",
+    "desktop:dist": "npm run check && electron-builder --win nsis"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.57.0",
@@ -28,6 +29,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^10.1.0",
     "electron": "^45.8.0",
+    "electron-builder": "^26.18.0",
     "typescript": "~5.6.2",
     "vite": "^6.0.1",
     "wait-on": "^9.5.1"
@@ -35,5 +37,22 @@
   "allowScripts": {
     "esbuild@0.25.12": true
   },
-  "main": "electron/main.cjs"
+  "main": "electron/main.cjs",
+  "build": {
+    "appId": "com.printqr.desktop",
+    "productName": "PrintQR",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    }
+  }
 }
