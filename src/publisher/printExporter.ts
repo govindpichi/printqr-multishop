@@ -1,3 +1,4 @@
+import { triggerDesktopPdfPrint } from "./desktopPrintBridge";
 import type { CropInstance, SourceAsset } from './cropEngine';
 import type { PhysicalSheet } from './sheetImposition';
 
@@ -87,7 +88,7 @@ export async function printPdfViaDesktop(
 
 export function triggerBrowserPrint(): void {
   if (typeof window !== 'undefined' && typeof window.print === 'function') {
-    window.print();
+    void triggerDesktopPdfPrint({ title: "PrintQR Export", pageCount: 1, copies: 1, colorMode: "color" });
   }
 }
 export interface PrintableSheetInput {

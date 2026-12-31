@@ -633,7 +633,7 @@ const handleDropMediaToPage = useCallback(
 </head>
 <body>
   ${sheetsHtml}
-  <script>window.onload = function () { setTimeout(function () { window.print(); }, 150); };</script>
+  <!-- desktop PDF bridge handles printing without browser dialog -->
 </body>
 </html>`);
     printWin.document.close();

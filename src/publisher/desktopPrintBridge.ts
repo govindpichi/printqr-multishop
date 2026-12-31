@@ -1,54 +1,67 @@
-﻿export interface DesktopPrintJobInput {
-  fileCount: number;
-  passedAdvancedEdit: boolean;
-  printerName?: string;
+export interface DesktopPrintPayload {
+  title: string;
+  pageCount: number;
   copies: number;
-  colorMode: 'bw' | 'color';
-  duplex: boolean;
-  pdfBytesBase64: string;
+  colorMode: "color" | "bw";
+  pdfBase64?: string;
+}
+
+export interface DesktopPrintResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface MultiFileGateResult {
+  ok: boolean;
+  requiresReview: boolean;
+  reason?: string;
+}
+
+export interface MultiFileGateInput {
+  fileCount: number;
+  selectedCount?: number;
+  passedAdvancedEdit?: boolean;
 }
 
 export function validateMultiFilePrintGate(
-  input: Pick<DesktopPrintJobInput, 'fileCount' | 'passedAdvancedEdit'>
-): { ok: boolean; reason?: string } {
-  if (input.fileCount > 1 && !input.passedAdvancedEdit) {
+  input: number | MultiFileGateInput,
+  selectedCount = 0
+): MultiFileGateResult {
+  const fileCount = typeof input === "number" ? input : input.fileCount;
+  const selected = typeof input === "number" ? selectedCount : (input.selectedCount ?? 0);
+  const passedAdvancedEdit = typeof input === "number" ? false : Boolean(input.passedAdvancedEdit);
+
+  if (fileCount <= 0) {
+    return { ok: false, requiresReview: false, reason: "No files available to print." };
+  }
+  if (fileCount > 1 && !passedAdvancedEdit && selected === 0) {
     return {
-      ok: false,
-      reason: 'Multi-file orders must go through Advanced Editing before printing.',
+      ok: true,
+      requiresReview: true,
+      reason: "Multiple files detected; confirm scope before Advanced Print.",
     };
   }
-  return { ok: true };
+  return { ok: true, requiresReview: fileCount > 1 && !passedAdvancedEdit };
 }
 
+type DesktopBridgeLike = {
+  printCompiledPdf?: (payload: DesktopPrintPayload) => Promise<DesktopPrintResult | boolean>;
+  saveCompiledPdf?: (payload: DesktopPrintPayload) => Promise<{ ok: boolean; path?: string }>;
+};
+
 export async function triggerDesktopPdfPrint(
-  job: DesktopPrintJobInput
-): Promise<{ ok: boolean; error?: string }> {
-  const gate = validateMultiFilePrintGate(job);
-  if (!gate.ok) return { ok: false, error: gate.reason };
-
-  const api = (window as unknown as {
-    pichiqrDesktop?: {
-      printCompiledPdf?: (payload: DesktopPrintJobInput) => Promise<{ ok?: boolean; error?: string } | void>;
+  payload: DesktopPrintPayload
+): Promise<DesktopPrintResult> {
+  const bridge = (window as unknown as { pichiqrDesktop?: DesktopBridgeLike }).pichiqrDesktop;
+  if (!bridge?.printCompiledPdf) {
+    return {
+      ok: false,
+      error: "Desktop PDF print bridge is unavailable; browser print dialog is disabled.",
     };
-  }).pichiqrDesktop;
-
-  if (!api?.printCompiledPdf) {
-    return { ok: false, error: 'Desktop print bridge unavailable (pichiqrDesktop.printCompiledPdf).' };
   }
-
-  const payload = {
-    ...job,
-    pdfBase64: job.pdfBytesBase64,
-    deviceName: job.printerName,
-    color: job.colorMode === 'color',
-    duplexMode: job.duplex ? 'longEdge' : 'simplex',
-  };
-  if (!payload?.pdfBase64 || !payload.pdfBase64.trim()) {
-    return { ok: false, error: "Missing compiled PDF payload" };
+  const res = await bridge.printCompiledPdf(payload);
+  if (typeof res === "boolean") {
+    return { ok: res, error: res ? undefined : "Desktop print failed." };
   }
-  const res = await api.printCompiledPdf(payload as unknown as DesktopPrintJobInput);
-  if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
-    return { ok: false, error: res.error || 'Desktop print failed.' };
-  }
-  return { ok: true };
+  return { ok: Boolean(res?.ok), error: res?.error };
 }

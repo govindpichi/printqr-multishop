@@ -47,15 +47,13 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
       const res = options?.pdfBase64
         ? await printPdfViaDesktop(options)
         : await triggerDesktopPdfPrint({
-            ...input,
+            title: "PrintQR Job",
+            pageCount: typeof input === "number" ? input : input.fileCount,
             copies: options?.copies ?? 1,
             colorMode: options?.color === false ? "bw" : "color",
-            duplex: options?.duplexMode === "longEdge" || options?.duplexMode === "shortEdge",
-            pdfBytesBase64: "",
+            pdfBase64: options?.pdfBase64 ?? "",
           });
-      if (res && res.ok === false) {
-        return { ok: false, reason: res.error ?? "Desktop print failed." };
-      }
+      if (typeof res === "object" && res !== null && res.ok === false) { return { ok: false, reason: res.error ?? "Desktop print failed." }; }
       return gate;
     }
     triggerBrowserPrint();

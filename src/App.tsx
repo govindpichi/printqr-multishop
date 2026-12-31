@@ -1,3 +1,5 @@
+import { detectDocKind, getThumbnailCacheKey, MAC_STYLE_ICON_PATHS } from "./publisher/mediaPreviewIcons";
+import { runQuickPrintFullPower } from "./publisher/quickPrintRunner";
 ﻿declare global {
   interface Window {
     pichiqrDesktop?: {
@@ -50,6 +52,26 @@ import {
   X,
 } from 'lucide-react';
 import { OwnerStickyAd } from './OwnerStickyAd';
+
+function printViaDesktopBridge(title = "PrintQR Document") {
+  const bridge = (window as unknown as {
+    pichiqrDesktop?: {
+      printCompiledPdf?: (payload: {
+        title: string;
+        pageCount: number;
+        copies: number;
+        colorMode: "color" | "bw";
+        pdfBase64?: string;
+      }) => Promise<unknown>;
+    };
+  }).pichiqrDesktop;
+  if (bridge?.printCompiledPdf) {
+    void bridge.printCompiledPdf({ title, pageCount: 1, copies: 1, colorMode: "color" });
+    return;
+  }
+  console.warn("Desktop PDF print bridge unavailable; browser print dialog is disabled.");
+}
+
 
 type Shop = {
   id: string;
@@ -699,6 +721,14 @@ function speakUrgentAlert(phrase: string, preferredVoiceName?: string) {
 }
 
 function SetupNotice() {
+  const printViaDesktopBridge = (title = "PrintQR Document") => {
+    const bridge = (window as unknown as { pichiqrDesktop?: { printCompiledPdf?: (payload: { title: string; pageCount: number; copies: number; colorMode: "color" | "bw"; pdfBase64?: string }) => Promise<unknown> } }).pichiqrDesktop;
+    if (bridge?.printCompiledPdf) {
+      void bridge.printCompiledPdf({ title, pageCount: 1, copies: 1, colorMode: "color" });
+      return;
+    }
+    console.warn("Desktop PDF print bridge unavailable; browser print dialog is disabled.");
+  };
   return (
     <div className="notice">
       <b>Backend setup required</b>
@@ -1371,7 +1401,7 @@ function DirectPrintModal({
             <button
               type="button"
               className="btn primary smallbtn"
-              onClick={() => window.print()}
+              onClick={() => printViaDesktopBridge("PrintQR Order")}
             >
               <Printer size={15} /> Print now (no Acrobat)
             </button>
@@ -4869,7 +4899,7 @@ function Admin() {
                             className="btn secondary smallbtn"
                             onClick={() => {
                               setFileRoutingMap((prev) => ({ ...prev, [o.id]: 'quick' }));
-                              window.print();
+                              printViaDesktopBridge("PrintQR Order");
                             }}
                           >
                             Print at a Time
@@ -5559,7 +5589,8 @@ function ResetPassword() {
   );
 }
 
-export default function App() {
+export default function App(
+) {
   useEffect(() => {
     if (
       'serviceWorker' in navigator &&
