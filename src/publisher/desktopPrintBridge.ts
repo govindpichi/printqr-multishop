@@ -36,7 +36,14 @@ export async function triggerDesktopPdfPrint(
     return { ok: false, error: 'Desktop print bridge unavailable (pichiqrDesktop.printCompiledPdf).' };
   }
 
-  const res = await api.printCompiledPdf(job);
+  const payload = {
+    ...job,
+    pdfBase64: job.pdfBytesBase64,
+    deviceName: job.printerName,
+    color: job.colorMode === 'color',
+    duplexMode: job.duplex ? 'longEdge' : 'simplex',
+  };
+  const res = await api.printCompiledPdf(payload as unknown as DesktopPrintJobInput);
   if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
     return { ok: false, error: res.error || 'Desktop print failed.' };
   }

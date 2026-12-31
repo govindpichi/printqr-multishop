@@ -1,5 +1,8 @@
 ﻿import React from 'react';
 import type { PhysicalSheet } from './sheetImposition';
+import { buildSpreads, type SpreadMode } from './spreadLayout';
+import { movePageKeepingSource, deletePageById, getPrintablePages, type SpreadPageItem } from './spreadRules';
+import { createPageHeaderMark } from './pageMarkRules';
 
 interface SheetSpreadViewProps {
   sheets: PhysicalSheet[];
@@ -14,6 +17,42 @@ export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({
   onDropItemToSide,
   onDeletePageSide,
 }) => {
+  const computeSpreads = (items: SpreadPageItem[], mode: SpreadMode) => buildSpreads(items, mode);
+  const moveSpreadPage = (items: SpreadPageItem[], fromId: string, toIndex: number) =>
+    movePageKeepingSource(items, fromId, toIndex);
+  const removeSpreadPage = (items: SpreadPageItem[], pageId: string) =>
+    deletePageById(items, pageId);
+  const printableSpreadPages = (items: SpreadPageItem[]) => getPrintablePages(items);
+  const renderTopCenterPageMark = (pageNumber: number) => createPageHeaderMark(pageNumber);
+  const spreadPages: SpreadPageItem[] = sheets.flatMap((sheet, idx) => {
+    const entries: SpreadPageItem[] = [];
+    if (sheet.front) {
+      entries.push({
+      id: `${sheet.sheetNumber}-front`,
+      fileId: String(sheet.sheetNumber),
+      pageIndex: idx * 2,
+      includedInPrint: true,
+      printable: true,
+    } as SpreadPageItem);
+    }
+    if (sheet.back) {
+      entries.push({
+      id: `${sheet.sheetNumber}-back`,
+      fileId: String(sheet.sheetNumber),
+      pageIndex: idx * 2 + 1,
+      includedInPrint: true,
+      printable: true,
+    } as SpreadPageItem);
+    }
+    return entries;
+  });
+  const computedSpreads = computeSpreads(spreadPages, viewMode);
+  const printableCount = printableSpreadPages(spreadPages).length;
+  const headerMark = renderTopCenterPageMark(Math.max(1, printableCount)) as unknown as Record<string, unknown>;
+  const headerMarkLabel =
+    typeof headerMark === "string"
+      ? headerMark
+      : String(headerMark?.label ?? headerMark?.text ?? headerMark?.title ?? `Sheet ${Math.max(1, printableCount)}`);
   const handleDrop = (
     e: React.DragEvent<HTMLDivElement>,
     sheetNumber: number,
@@ -21,8 +60,12 @@ export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({
   ) => {
     e.preventDefault();
     const itemId = e.dataTransfer.getData('text/plain');
-    if (itemId && onDropItemToSide) {
-      onDropItemToSide(sheetNumber, side, itemId);
+    if (itemId) {
+      const targetIndex = side === 'front' ? (sheetNumber - 1) * 2 : (sheetNumber - 1) * 2 + 1;
+      void moveSpreadPage(spreadPages, itemId, targetIndex);
+      if (onDropItemToSide) {
+        onDropItemToSide(sheetNumber, side, itemId);
+      }
     }
   };
 

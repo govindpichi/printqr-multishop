@@ -22,6 +22,8 @@ import {
   type PublisherWorkspaceState,
   type ViewMode,
 } from './workspaceState';
+import { validateMultiFilePrintGate, triggerDesktopPdfPrint } from './desktopPrintBridge';
+import { buildPrintableSummary, compileSheetsToPdfBase64, printPdfViaDesktop, triggerBrowserPrint } from './printExporter';
 
 interface PublisherDrawerProps {
   initialAssets: SourceAsset[];
@@ -34,6 +36,32 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
   rates,
   onClose,
 }) => {
+  const runDesktopPrintJob = async (
+    input: Parameters<typeof validateMultiFilePrintGate>[0],
+    options?: Parameters<typeof printPdfViaDesktop>[0]
+  ) => {
+    const gate = validateMultiFilePrintGate(input);
+    if (!gate.ok) return gate;
+    const desktop = (window as Window & { pichiqrDesktop?: { printCompiledPdf?: unknown } }).pichiqrDesktop;
+    if (desktop?.printCompiledPdf) {
+      const res = options?.pdfBase64
+        ? await printPdfViaDesktop(options)
+        : await triggerDesktopPdfPrint({
+            ...input,
+            copies: options?.copies ?? 1,
+            colorMode: options?.color === false ? "bw" : "color",
+            duplex: options?.duplexMode === "longEdge" || options?.duplexMode === "shortEdge",
+            pdfBytesBase64: "",
+          });
+      if (res && res.ok === false) {
+        return { ok: false, reason: res.error ?? "Desktop print failed." };
+      }
+      return gate;
+    }
+    triggerBrowserPrint();
+    return gate;
+  };
+  const summarizePrintablePages = buildPrintableSummary;
   const [workspace, setWorkspace] = useState<PublisherWorkspaceState>(() =>
     createPublisherWorkspace(initialAssets, [], 'single', 'A4')
   );
@@ -98,15 +126,32 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
       setNotice('No printable sheets match that selection.');
       return;
     }
-    // Brief visual progress indicator (wire to electron printCompiledPdf in Batch 3)
     setSendingPct(20);
     setNotice(`Sending ${targetSheets.length} sheet(s) (${scope})...`);
-    window.setTimeout(() => setSendingPct(65), 250);
-    window.setTimeout(() => {
+    void (async () => {
+      const pdfBase64 = await compileSheetsToPdfBase64(targetSheets.length, workspace.paperSize);
+      return runDesktopPrintJob(
+        {
+          fileCount: snap.assets.length,
+          passedAdvancedEdit: snap.crops.length > 0,
+        },
+        {
+          copies: 1,
+          color: true,
+          duplexMode: workspace.viewMode === 'dual' ? 'longEdge' : 'simplex',
+          pdfBase64,
+        }
+      );
+    })().then((gate) => {
+      if (!gate.ok) {
+        setSendingPct(null);
+        setNotice(gate.reason ?? 'Print blocked by gate.');
+        return;
+      }
       setSendingPct(100);
       setNotice(`Ready to print ${targetSheets.length} sheet(s) (${scope}).`);
       window.setTimeout(() => setSendingPct(null), 900);
-    }, 600);
+    });
   };
 
   return (
@@ -115,7 +160,7 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
         <div className="pq-topbar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <strong style={{ fontSize: 15 }}>PrintQR Publisher</strong>
-            <span className="pq-pill">{sheets.length} Sheet(s)</span>
+            <span className="pq-pill">{summarizePrintablePages(sheets, snap.crops, snap.assets).length} Sheet(s)</span>
             <span className="pq-pill">{snap.crops.length} Crop(s)</span>
             {selectedCount > 0 && <span className="pq-pill">{selectedCount} Selected</span>}
           </div>

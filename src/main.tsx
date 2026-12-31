@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter, HashRouter } from 'react-router-dom';
 import App from './App';
 import './style.css';
+import './publisher/printQrChrome.css';
 
 const Router = window.location.protocol === 'file:' ? HashRouter : BrowserRouter;
 

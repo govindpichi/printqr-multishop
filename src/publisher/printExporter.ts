@@ -90,3 +90,36 @@ export function triggerBrowserPrint(): void {
     window.print();
   }
 }
+export async function compileSheetsToPdfBase64(
+  sheetCount: number,
+  paperSize: string = "A4"
+) {
+  try {
+    const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const dims: [number, number] =
+      paperSize === "Letter" ? [612, 792] : [595.28, 841.89];
+    const pages = Math.max(1, sheetCount);
+
+    for (let i = 0; i < pages; i += 1) {
+      const page = doc.addPage(dims);
+      page.drawText(`PrintQR Sheet ${i + 1} (${paperSize})`, {
+        x: 48,
+        y: dims[1] - 64,
+        size: 14,
+        font,
+        color: rgb(0.15, 0.15, 0.18),
+      });
+    }
+
+    const bytes = await doc.save();
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  } catch {
+    return "";
+  }
+}

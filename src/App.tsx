@@ -2803,18 +2803,19 @@ async function uploadFileResumableOrDirect(
                         <div className="customer-file" key={entry.id}>
                           {combineImagesMode && (
                             canCombine ? (
-                              <input
-                                type="checkbox"
-                                checked={isSelectedForCombine}
-                                onChange={(e) => {
-                                  setSelectedFileIds((prev) =>
-                                    e.target.checked
-                                      ? Array.from(new Set([...prev, entry.id]))
-                                      : prev.filter((id) => id !== entry.id)
-                                  );
-                                }}
-                                aria-label={`Select ${entry.file.name} to combine onto 1 page`}
-                              />
+                              <button
+    type="button"
+    className={`select-pill ${isSelectedForCombine ? 'is-selected' : ''}`}
+    aria-pressed={isSelectedForCombine}
+    onClick={(e) => {
+      e.stopPropagation();
+      setSelectedFileIds((prev) =>
+        prev.includes(entry.id) ? prev.filter((id) => id !== entry.id) : [...prev, entry.id]
+      );
+    }}
+  >
+    {isSelectedForCombine ? 'Selected' : 'Select'}
+  </button>
                             ) : (
                               <span
                                 style={{
@@ -4314,7 +4315,7 @@ function Admin() {
             <div>
               <b style={{ fontSize: '14px' }}>Document Preview: {previewDoc.name}</b>
               <small className="muted" style={{ display: 'block', fontSize: '11px' }}>
-                Hover or click any document to inspect before printing ? Hold Shift + click checkboxes to select a range
+                Hover or click any document to inspect before printing ? Click or Shift+click rows (or drag to select) without checkboxes
               </small>
             </div>
             <button
@@ -4730,38 +4731,34 @@ function Admin() {
                       <div className="itemrow">
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           {orderItems.length >= 2 && (
-                            <input
-      type="checkbox"
-      aria-label={`Select ${item.file_name}`}
-      checked={checkedIds.includes(item.id)}
-      onClick={(e) => {
-        if (e.shiftKey && lastSelectedItemId) {
-          e.preventDefault();
-          const ids = orderItems.map((it) => it.id);
-          const start = ids.indexOf(lastSelectedItemId);
-          const end = ids.indexOf(item.id);
-          if (start !== -1 && end !== -1) {
-            const [lo, hi] = start < end ? [start, end] : [end, start];
-            const rangeIds = ids.slice(lo, hi + 1);
-            setCheckedOrderItems((prev) => ({
-              ...prev,
-              [o.id]: Array.from(new Set([...(prev[o.id] || []), ...rangeIds])),
-            }));
-            setLastSelectedItemId(item.id);
-            return;
-          }
+                            <button
+    type="button"
+    className={`select-pill ${checkedIds.includes(item.id) ? 'is-selected' : ''}`}
+    aria-pressed={checkedIds.includes(item.id)}
+    aria-label={`Select ${item.file_name}`}
+    onClick={(e) => {
+      e.stopPropagation();
+      const isChecked = checkedIds.includes(item.id);
+      let nextIds: string[];
+      if (e.shiftKey && lastSelectedItemId) {
+        const startIdx = orderItems.findIndex((x) => x.id === lastSelectedItemId);
+        const endIdx = orderItems.findIndex((x) => x.id === item.id);
+        if (startIdx !== -1 && endIdx !== -1) {
+          const [lo, hi] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+          const rangeIds = orderItems.slice(lo, hi + 1).map((x) => x.id);
+          nextIds = Array.from(new Set([...checkedIds, ...rangeIds]));
+        } else {
+          nextIds = isChecked ? checkedIds.filter((id) => id !== item.id) : [...checkedIds, item.id];
         }
-        setLastSelectedItemId(item.id);
-        toggleMergeItem(o.id, item.id);
-        setPreviewDoc({
-          orderId: o.id,
-          itemId: item.id,
-          name: item.file_name,
-          filePath: item.file_path,
-        });
-      }}
-      onChange={() => {}}
-    />
+      } else {
+        nextIds = isChecked ? checkedIds.filter((id) => id !== item.id) : [...checkedIds, item.id];
+      }
+      setMergeSelection((prev: Record<string, string[]>) => ({ ...prev, [o.id]: nextIds }));
+      setLastSelectedItemId(item.id);
+    }}
+  >
+    {checkedIds.includes(item.id) ? 'Selected' : 'Select'}
+  </button>
                           )}
                           <div>
                             <FileText size={16} />
