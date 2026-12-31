@@ -1220,13 +1220,7 @@ const handleDropMediaToPage = useCallback(
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => toggleSourceCheck(file.id)}
-                        title="Select file for batch placement"
-                        style={{ marginTop: '2px', cursor: 'pointer' }}
-                      />
+                      
                       <div style={{ fontSize: '12px', fontWeight: 500, wordBreak: 'break-word' }}>
                         {file.name}
                       </div>
@@ -1576,14 +1570,7 @@ const handleDropMediaToPage = useCallback(
                         marginBottom: '3px',
                       }}
                     >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() => toggleItemCheck(item.uid)}
-                        title="Select item"
-                        style={{ cursor: 'pointer' }}
-                      />
+                      
                       <span
                         style={{
                           fontSize: '10px',

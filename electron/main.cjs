@@ -1,6 +1,7 @@
 ﻿const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 const isDev = !app.isPackaged;
 
@@ -9,6 +10,12 @@ function getOrdersRoot() {
   const root = path.join(docsDir, 'PrintQR-Orders');
   fs.mkdirSync(root, { recursive: true });
   return root;
+}
+
+function isInsideRoot(targetPath, rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
 }
 
 function sanitizeFirstName(name) {
@@ -20,7 +27,9 @@ function sanitizeFirstName(name) {
 
 function findOrCreateOrderFolder(orderNumber, firstName) {
   const root = getOrdersRoot();
-  const safeCode = String(orderNumber || 'PQ-UNKNOWN').trim();
+  const safeCode = String(orderNumber || 'PQ-UNKNOWN')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
   const safeFirst = sanitizeFirstName(firstName);
 
   const existing = fs
@@ -35,12 +44,7 @@ function findOrCreateOrderFolder(orderNumber, firstName) {
   fs.mkdirSync(originalsDir, { recursive: true });
   fs.mkdirSync(organizedDir, { recursive: true });
 
-  return {
-    folderName,
-    orderDir,
-    originalsDir,
-    organizedDir,
-  };
+  return { folderName, orderDir, originalsDir, organizedDir };
 }
 
 function createWindow() {
@@ -49,7 +53,7 @@ function createWindow() {
     height: 860,
     minWidth: 1024,
     minHeight: 680,
-    title: 'PichiQR',
+    title: 'PrintQR',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -57,11 +61,14 @@ function createWindow() {
     },
   });
 
-  if (isDev) {
-    const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
-    mainWindow.loadURL(devUrl);
+  const distHtml = path.join(__dirname, '..', 'dist', 'index.html');
+  const devUrl = process.env.VITE_DEV_SERVER_URL;
+  if (isDev && devUrl) {
+    mainWindow.loadURL(devUrl).catch(() => {
+      mainWindow.loadFile(distHtml);
+    });
   } else {
-    mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+    mainWindow.loadFile(distHtml);
   }
 }
 
@@ -75,8 +82,7 @@ ipcMain.handle('pichiqr:saveOriginalFile', (_event, { orderNumber, firstName, fi
   const paths = findOrCreateOrderFolder(orderNumber, firstName);
   const safeFile = path.basename(fileName || `file_${Date.now()}`);
   const targetPath = path.join(paths.originalsDir, safeFile);
-  const buffer = Buffer.from(base64Data, 'base64');
-  fs.writeFileSync(targetPath, buffer);
+  fs.writeFileSync(targetPath, Buffer.from(base64Data, 'base64'));
   return { ...paths, filePath: targetPath };
 });
 
@@ -84,8 +90,7 @@ ipcMain.handle('pichiqr:saveOrganizedFile', (_event, { orderNumber, firstName, f
   const paths = findOrCreateOrderFolder(orderNumber, firstName);
   const safeFile = path.basename(fileName || `organized_${Date.now()}.pdf`);
   const targetPath = path.join(paths.organizedDir, safeFile);
-  const buffer = Buffer.from(base64Data, 'base64');
-  fs.writeFileSync(targetPath, buffer);
+  fs.writeFileSync(targetPath, Buffer.from(base64Data, 'base64'));
   return { ...paths, filePath: targetPath };
 });
 
@@ -99,15 +104,9 @@ ipcMain.handle('pichiqr:listOrderFiles', (_event, { orderNumber, firstName }) =>
       .map((d) => {
         const fullPath = path.join(dir, d.name);
         const stat = fs.statSync(fullPath);
-        return {
-          name: d.name,
-          fullPath,
-          size: stat.size,
-          modifiedAt: stat.mtimeMs,
-        };
+        return { name: d.name, fullPath, size: stat.size, modifiedAt: stat.mtimeMs };
       });
   };
-
   return {
     ...paths,
     originals: readDirSafe(paths.originalsDir),
@@ -116,15 +115,16 @@ ipcMain.handle('pichiqr:listOrderFiles', (_event, { orderNumber, firstName }) =>
 });
 
 ipcMain.handle('pichiqr:openFolder', (_event, targetPath) => {
-  if (targetPath && fs.existsSync(targetPath)) {
-    return shell.openPath(targetPath);
+  const root = getOrdersRoot();
+  if (!targetPath || !fs.existsSync(targetPath) || !isInsideRoot(targetPath, root)) {
+    return 'Invalid or disallowed path';
   }
-  return 'Path does not exist';
+  return shell.openPath(targetPath);
 });
 
 ipcMain.handle('pichiqr:deleteOrderFolder', (_event, { orderNumber, firstName }) => {
   const root = getOrdersRoot();
-  const safeCode = String(orderNumber || '').trim();
+  const safeCode = String(orderNumber || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeCode) return { deleted: false, reason: 'Missing order number' };
 
   const existing = fs
@@ -135,11 +135,14 @@ ipcMain.handle('pichiqr:deleteOrderFolder', (_event, { orderNumber, firstName })
     ? path.join(root, existing.name)
     : path.join(root, `${safeCode}_${sanitizeFirstName(firstName)}`);
 
+  if (!isInsideRoot(targetDir, root)) {
+    return { deleted: false, reason: 'Disallowed path' };
+  }
+
   if (fs.existsSync(targetDir)) {
     fs.rmSync(targetDir, { recursive: true, force: true });
     return { deleted: true, deletedPath: targetDir };
   }
-
   return { deleted: false, reason: 'Folder not found' };
 });
 
@@ -148,7 +151,9 @@ ipcMain.handle('pichiqr:readOriginalFile', (_event, { orderNumber, firstName, fi
   const safeFile = path.basename(fileName || '');
   if (!safeFile) return { ok: false, error: 'Invalid file name' };
   const targetPath = path.join(paths.originalsDir, safeFile);
-  if (!fs.existsSync(targetPath)) return { ok: false, error: 'File not found in originals' };
+  if (!isInsideRoot(targetPath, paths.originalsDir) || !fs.existsSync(targetPath)) {
+    return { ok: false, error: 'File not found in originals' };
+  }
   const ext = path.extname(safeFile).toLowerCase();
   const mimeMap = {
     '.pdf': 'application/pdf',
@@ -167,8 +172,71 @@ ipcMain.handle('pichiqr:readOriginalFile', (_event, { orderNumber, firstName, fi
   };
 });
 
+ipcMain.handle('pichiqr:listPrinters', async (event) => {
+  const printers = await event.sender.getPrintersAsync();
+  return printers.map((p) => ({
+    name: p.name,
+    displayName: p.displayName,
+    isDefault: p.isDefault,
+    status: p.status,
+  }));
+});
 
-if (process.defaultApp) {
+ipcMain.handle(
+  'pichiqr:printCompiledPdf',
+  async (_event, { pdfBase64, deviceName, copies = 1, color = true, duplexMode = 'simplex', saveCopyOrder }) => {
+    const tmpPdf = path.join(os.tmpdir(), `printqr_${Date.now()}.pdf`);
+    const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+    fs.writeFileSync(tmpPdf, pdfBuffer);
+
+    if (saveCopyOrder?.orderNumber) {
+      const paths = findOrCreateOrderFolder(saveCopyOrder.orderNumber, saveCopyOrder.firstName);
+      const outName = path.basename(saveCopyOrder.fileName || `print_${Date.now()}.pdf`);
+      fs.writeFileSync(path.join(paths.organizedDir, outName), pdfBuffer);
+    }
+
+    const printWin = new BrowserWindow({
+      show: false,
+      webPreferences: { sandbox: true },
+    });
+
+    try {
+      await printWin.loadFile(tmpPdf);
+      await new Promise((resolve, reject) => {
+        printWin.webContents.print(
+          {
+            silent: true,
+            printBackground: true,
+            deviceName: deviceName || undefined,
+            copies: Math.max(1, Number(copies) || 1),
+            color: Boolean(color),
+            duplexMode,
+          },
+          (success, failureReason) => {
+            if (success) resolve();
+            else reject(new Error(failureReason || 'Print failed'));
+          }
+        );
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      printWin.destroy();
+      try {
+        fs.unlinkSync(tmpPdf);
+      } catch {
+        // Ignore temp cleanup error
+      }
+    }
+  }
+);
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  if (process.defaultApp) {
     if (process.argv.length >= 2) {
       app.setAsDefaultProtocolClient('printqr', process.execPath, [path.resolve(process.argv[1])]);
     }
@@ -201,17 +269,18 @@ if (process.defaultApp) {
   });
 
   app.whenReady().then(() => {
-  createWindow();
+    createWindow();
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
     }
   });
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
+}

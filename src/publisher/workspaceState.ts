@@ -4,6 +4,9 @@ import { buildPhysicalSheets, type PhysicalSheet } from './sheetImposition';
 import { canSafelyDeleteSource, restoreFromTrash, type TrashRecord } from './trashEngine';
 import type { DuplexMode, PaperSize } from '../core/printqrTypes';
 
+export type PrintScope = 'selected' | 'all' | 'printable';
+export type ViewMode = 'single' | 'dual';
+
 export interface PublisherSnapshot {
   assets: SourceAsset[];
   crops: CropInstance[];
@@ -15,6 +18,9 @@ export interface PublisherWorkspaceState {
   history: HistoryState<PublisherSnapshot>;
   activePageId: string;
   selectedCropId: string | null;
+  selectedCropIds: string[];
+  lastAnchorCropId: string | null;
+  viewMode: ViewMode;
   duplex: DuplexMode;
   paperSize: PaperSize;
 }
@@ -25,6 +31,7 @@ export function createPublisherWorkspace(
   duplex: DuplexMode = 'single',
   paperSize: PaperSize = 'A4'
 ): PublisherWorkspaceState {
+  const firstId = crops[0]?.id ?? null;
   return {
     history: createHistory<PublisherSnapshot>({
       assets,
@@ -33,9 +40,73 @@ export function createPublisherWorkspace(
       trash: [],
     }),
     activePageId: 'page-1',
-    selectedCropId: crops[0]?.id ?? null,
+    selectedCropId: firstId,
+    selectedCropIds: firstId ? [firstId] : [],
+    lastAnchorCropId: firstId,
+    viewMode: 'single',
     duplex,
     paperSize,
+  };
+}
+
+export function selectCropWithMouse(
+  state: PublisherWorkspaceState,
+  cropId: string,
+  opts: { shiftKey?: boolean; metaOrCtrlKey?: boolean } = {}
+): PublisherWorkspaceState {
+  const orderedIds = state.history.present.crops.map((c) => c.id);
+  let nextSelected: string[];
+
+  if (opts.shiftKey && state.lastAnchorCropId) {
+    const a = orderedIds.indexOf(state.lastAnchorCropId);
+    const b = orderedIds.indexOf(cropId);
+    if (a !== -1 && b !== -1) {
+      const [start, end] = a < b ? [a, b] : [b, a];
+      const range = orderedIds.slice(start, end + 1);
+      nextSelected = Array.from(new Set([...state.selectedCropIds, ...range]));
+    } else {
+      nextSelected = [cropId];
+    }
+  } else if (opts.metaOrCtrlKey) {
+    nextSelected = state.selectedCropIds.includes(cropId)
+      ? state.selectedCropIds.filter((id) => id !== cropId)
+      : [...state.selectedCropIds, cropId];
+  } else {
+    nextSelected = [cropId];
+  }
+
+  return {
+    ...state,
+    selectedCropId: nextSelected[nextSelected.length - 1] ?? null,
+    selectedCropIds: nextSelected,
+    lastAnchorCropId: cropId,
+  };
+}
+
+export function clearCropSelection(state: PublisherWorkspaceState): PublisherWorkspaceState {
+  return {
+    ...state,
+    selectedCropId: null,
+    selectedCropIds: [],
+    lastAnchorCropId: null,
+  };
+}
+
+export function setDontPrintForIds(
+  state: PublisherWorkspaceState,
+  cropIds: string[],
+  omit: boolean
+): PublisherWorkspaceState {
+  if (cropIds.length === 0) return state;
+  const snap = state.history.present;
+  const set = new Set(snap.excludedFromPrintIds);
+  for (const id of cropIds) {
+    if (omit) set.add(id);
+    else set.delete(id);
+  }
+  return {
+    ...state,
+    history: pushHistory(state.history, { ...snap, excludedFromPrintIds: Array.from(set) }),
   };
 }
 
@@ -52,6 +123,8 @@ export function addOrUpdateCrop(
   return {
     ...state,
     selectedCropId: crop.id,
+    selectedCropIds: [crop.id],
+    lastAnchorCropId: crop.id,
     history: pushHistory(state.history, { ...snap, crops: nextCrops }),
   };
 }
@@ -71,9 +144,11 @@ export function moveCropToTrash(
     item: target,
   };
 
+  const nextSelected = state.selectedCropIds.filter((id) => id !== cropId);
   return {
     ...state,
-    selectedCropId: state.selectedCropId === cropId ? null : state.selectedCropId,
+    selectedCropId: nextSelected[nextSelected.length - 1] ?? null,
+    selectedCropIds: nextSelected,
     history: pushHistory(state.history, {
       ...snap,
       crops: snap.crops.filter((c) => c.id !== cropId),
@@ -177,10 +252,39 @@ export function redoWorkspace(state: PublisherWorkspaceState): PublisherWorkspac
   return { ...state, history: redoHistory(state.history) };
 }
 
-export function getPrintableSheets(state: PublisherWorkspaceState): PhysicalSheet[] {
+export function getPrintableSheets(
+  state: PublisherWorkspaceState,
+  scope: PrintScope = 'printable'
+): PhysicalSheet[] {
   const snap = state.history.present;
-  const printableIds = snap.crops
-    .filter((c) => !c.hidden && !snap.excludedFromPrintIds.includes(c.id))
-    .map((c) => c.id);
-  return buildPhysicalSheets(printableIds, state.duplex, state.paperSize);
+  let filtered = snap.crops.filter((c) => !c.hidden);
+
+  if (scope === 'selected') {
+    const selectedSet = new Set(state.selectedCropIds);
+    filtered = filtered.filter((c) => selectedSet.has(c.id));
+  } else if (scope === 'printable') {
+    filtered = filtered.filter((c) => !snap.excludedFromPrintIds.includes(c.id));
+  }
+
+  return buildPhysicalSheets(
+    filtered.map((c) => c.id),
+    state.duplex,
+    state.paperSize
+  );
+}
+export type AdvancedEditScope = 'selected' | 'all' | 'exclude_omitted';
+
+export function resolveScopeIds(
+  scope: AdvancedEditScope,
+  allIds: string[],
+  selectedIds: string[],
+  omittedIds: Set<string>
+): string[] {
+  if (scope === 'selected') {
+    return selectedIds.filter((id) => !omittedIds.has(id));
+  }
+  if (scope === 'exclude_omitted') {
+    return allIds.filter((id) => !omittedIds.has(id));
+  }
+  return [...allIds];
 }

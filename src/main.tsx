@@ -1,19 +1,25 @@
-import React from 'react';
+﻿import React from 'react';
 import ReactDOM from 'react-dom/client';
-import { BrowserRouter } from 'react-router-dom';
+import { BrowserRouter, HashRouter } from 'react-router-dom';
 import App from './App';
 import './style.css';
 
+const Router = window.location.protocol === 'file:' ? HashRouter : BrowserRouter;
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <BrowserRouter>
+    <Router>
       <App />
-    </BrowserRouter>
+    </Router>
   </React.StrictMode>
 );
 
-// Register the service worker only in production.
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
+// Register the service worker only in production over HTTP(S).
+if (
+  'serviceWorker' in navigator &&
+  import.meta.env.PROD &&
+  window.location.protocol !== 'file:'
+) {
   window.addEventListener('load', () => {
     navigator.serviceWorker
       .register('/sw.js')

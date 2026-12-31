@@ -3,10 +3,17 @@ import type { PhysicalSheet } from './sheetImposition';
 
 interface SheetSpreadViewProps {
   sheets: PhysicalSheet[];
+  viewMode?: 'single' | 'dual';
   onDropItemToSide?: (sheetNumber: number, side: 'front' | 'back', itemId: string) => void;
+  onDeletePageSide?: (sheetNumber: number, side: 'front' | 'back') => void;
 }
 
-export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({ sheets, onDropItemToSide }) => {
+export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({
+  sheets,
+  viewMode = 'dual',
+  onDropItemToSide,
+  onDeletePageSide,
+}) => {
   const handleDrop = (
     e: React.DragEvent<HTMLDivElement>,
     sheetNumber: number,
@@ -34,84 +41,142 @@ export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({ sheets, onDrop
           No printable sheets yet
         </div>
         <div style={{ fontSize: 13 }}>
-          Click <strong>+ Crop Copy</strong> on any file in the Asset Library to split combined images or place pages on Front/Back sheets.
+          Click <strong>+ Crop Copy</strong> on any file in the Asset Library to split combined
+          images or place pages on Front/Back sheets.
         </div>
       </div>
     );
   }
 
+  let runningPageNumber = 0;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-      {sheets.map((sheet) => (
-        <div
-          key={sheet.sheetNumber}
-          className="pq-card"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: 12,
-            padding: 14,
-            background: '#f8fafc',
-          }}
-        >
-          {(['front', 'back'] as const).map((side) => {
-            const ids = sheet[side].itemIds;
-            return (
-              <div
-                key={side}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => handleDrop(e, sheet.sheetNumber, side)}
-                style={{
-                  minHeight: 165,
-                  border: '1px dashed #94a3b8',
-                  borderRadius: 10,
-                  padding: 12,
-                  background: '#ffffff',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 12, fontWeight: 700 }}>
-                    Sheet {sheet.sheetNumber} · {side === 'front' ? 'Front' : 'Back'}
-                  </span>
-                  <span className="pq-pill">{sheet.paperSize}</span>
+      {sheets.map((sheet) => {
+        const sidesToRender: ('front' | 'back')[] =
+          viewMode === 'single' && sheet.duplex === 'single' ? ['front'] : ['front', 'back'];
+
+        return (
+          <div
+            key={sheet.sheetNumber}
+            className="pq-card"
+            style={{
+              display: 'grid',
+              gridTemplateColumns:
+                viewMode === 'single' || sidesToRender.length === 1 ? '1fr' : '1fr 1fr',
+              gap: 12,
+              padding: 14,
+              background: '#f8fafc',
+            }}
+          >
+            {sidesToRender.map((side) => {
+              runningPageNumber += 1;
+              const pageNumber = runningPageNumber;
+              const ids = sheet[side].itemIds;
+
+              return (
+                <div
+                  key={side}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => handleDrop(e, sheet.sheetNumber, side)}
+                  style={{
+                    position: 'relative',
+                    minHeight: 165,
+                    border: '1px dashed #94a3b8',
+                    borderRadius: 10,
+                    padding: '22px 12px 12px',
+                    background: '#ffffff',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  {/* Tiny top-middle page number (no watermark) */}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: 4,
+                      left: '50%',
+                      transform: 'translateX(-50%)',
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: '#64748b',
+                      userSelect: 'none',
+                    }}
+                  >
+                    {pageNumber}
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ fontSize: 12, fontWeight: 700 }}>
+                      Sheet {sheet.sheetNumber} · {side === 'front' ? 'Front' : 'Back'}
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="pq-pill">{sheet.paperSize}</span>
+                      {onDeletePageSide && (
+                        <button
+                          type="button"
+                          className="pq-btn"
+                          style={{ fontSize: 11, padding: '2px 6px' }}
+                          onClick={() => onDeletePageSide(sheet.sheetNumber, side)}
+                          title="Delete page"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {ids.length === 0 ? (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        color: '#64748b',
+                        marginTop: 'auto',
+                        marginBottom: 'auto',
+                        textAlign: 'center',
+                      }}
+                    >
+                      {side === 'back' && sheet.duplex === 'single'
+                        ? 'Single-sided (blank back)'
+                        : 'Drop crop or page here'}
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {ids.map((id) => (
+                        <div
+                          key={id}
+                          draggable
+                          onDragStart={(e) => e.dataTransfer.setData('text/plain', id)}
+                          style={{
+                            padding: '7px 10px',
+                            borderRadius: 8,
+                            background: '#eff6ff',
+                            border: '1px solid #bfdbfe',
+                            fontSize: 12,
+                            fontWeight: 600,
+                            color: '#1e3a8a',
+                            cursor: 'grab',
+                          }}
+                        >
+                          {id}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                {ids.length === 0 ? (
-                  <div style={{ fontSize: 12, color: '#64748b', marginTop: 'auto', marginBottom: 'auto', textAlign: 'center' }}>
-                    {side === 'back' && sheet.duplex === 'single'
-                      ? 'Single-sided (blank back)'
-                      : 'Drop crop or page here'}
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {ids.map((id) => (
-                      <div
-                        key={id}
-                        draggable
-                        onDragStart={(e) => e.dataTransfer.setData('text/plain', id)}
-                        style={{
-                          padding: '7px 10px',
-                          borderRadius: 8,
-                          background: '#eff6ff',
-                          border: '1px solid #bfdbfe',
-                          fontSize: 12,
-                          fontWeight: 600,
-                          color: '#1e3a8a',
-                          cursor: 'grab',
-                        }}
-                      >
-                        {id}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      ))}
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 };
