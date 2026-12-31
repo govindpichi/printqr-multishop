@@ -12,3 +12,4 @@ dist/
 *.bak.*
 *.backup-*
 *.before-*
+release/
