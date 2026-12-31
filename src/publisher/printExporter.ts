@@ -1,4 +1,5 @@
 import { triggerDesktopPdfPrint } from "./desktopPrintBridge";
+import { formatTopCenterPageNumber } from "./pressroomGate";
 import type { CropInstance, SourceAsset } from './cropEngine';
 import type { PhysicalSheet } from './sheetImposition';
 
@@ -110,6 +111,7 @@ function decodeDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | n
   return { mime, bytes };
 }
 
+// Watermark-free export: only top-center page number (${formatTopCenterPageNumber(0)}...) is permitted.
 export async function compileSheetsToPdfBase64(
   sheetCount: number,
   paperSize: string = "A4",
