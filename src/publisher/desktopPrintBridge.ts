@@ -43,6 +43,9 @@ export async function triggerDesktopPdfPrint(
     color: job.colorMode === 'color',
     duplexMode: job.duplex ? 'longEdge' : 'simplex',
   };
+  if (!payload?.pdfBase64 || !payload.pdfBase64.trim()) {
+    return { ok: false, error: "Missing compiled PDF payload" };
+  }
   const res = await api.printCompiledPdf(payload as unknown as DesktopPrintJobInput);
   if (res && typeof res === 'object' && 'ok' in res && res.ok === false) {
     return { ok: false, error: res.error || 'Desktop print failed.' };

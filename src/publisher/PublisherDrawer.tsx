@@ -129,7 +129,11 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
     setSendingPct(20);
     setNotice(`Sending ${targetSheets.length} sheet(s) (${scope})...`);
     void (async () => {
-      const pdfBase64 = await compileSheetsToPdfBase64(targetSheets.length, workspace.paperSize);
+      const pdfBase64 = await compileSheetsToPdfBase64(
+        targetSheets.length,
+        workspace.paperSize,
+        (targetSheets ?? []).map((_, idx) => ({ label: `PrintQR Sheet ${idx + 1} (${workspace.paperSize})` }))
+      );
       return runDesktopPrintJob(
         {
           fileCount: snap.assets.length,
