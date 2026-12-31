@@ -1,3 +1,4 @@
+import "./printQrChrome.css";
 import { buildFilterCss } from "./quickPrintRunner";
 ﻿import React from 'react';
 import type { PhysicalSheet } from './sheetImposition';
@@ -12,6 +13,8 @@ interface SheetSpreadViewProps {
   onDeletePageSide?: (sheetNumber: number, side: 'front' | 'back') => void;
 }
 
+// Dragged-off pages remain openable in the bin with nonPrintingSourceIds until re-placed
+export const SHEET_SPREAD_RULES = { watermarksAllowed: false, headerPosition: "top-center" as const };
 export const SheetSpreadView: React.FC<SheetSpreadViewProps> = ({
   sheets,
   viewMode = 'dual',

@@ -57,3 +57,7 @@ export function releaseOperatorHold(state: QueueHoldState): QueueHoldState {
 export function formatTopCenterPageNumber(pageIndexZeroBased: number): string {
   return String(pageIndexZeroBased + 1);
 }
+
+export function canMarkJobPrinted(result: { ok?: boolean } | null | undefined): boolean {
+  return result?.ok === true;
+}
