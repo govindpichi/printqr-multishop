@@ -1,6 +1,15 @@
 ﻿const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+
+function cleanupTempPdf(filePath) {
+  if (!filePath) return;
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // Ignore transient lock/cleanup errors on Windows print spooler
+  }
+}
 const os = require('os');
 
 const isDev = !app.isPackaged;
@@ -186,7 +195,16 @@ ipcMain.handle(
   'pichiqr:printCompiledPdf',
   async (_event, { pdfBase64, deviceName, copies = 1, color = true, duplexMode = 'simplex', saveCopyOrder }) => {
     const tmpPdf = path.join(os.tmpdir(), `printqr_${Date.now()}.pdf`);
-    const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+  let cleaned = false;
+  const cleanupOnce = () => { if (!cleaned) { cleaned = true; cleanupTempPdf(tmpPdf); } };
+    const rawBase64 = typeof pdfBase64 === "string" ? pdfBase64.trim() : "";
+    if (!rawBase64) {
+      return { ok: false, error: "Missing PDF payload" };
+    }
+    const pdfBuffer = Buffer.from(rawBase64, 'base64');
+    if (pdfBuffer.length === 0) {
+      return { ok: false, error: "Invalid PDF payload" };
+    }
     fs.writeFileSync(tmpPdf, pdfBuffer);
 
     if (saveCopyOrder?.orderNumber) {
@@ -224,7 +242,7 @@ ipcMain.handle(
     } finally {
       printWin.destroy();
       try {
-        fs.unlinkSync(tmpPdf);
+        cleanupOnce();
       } catch {
         // Ignore temp cleanup error
       }

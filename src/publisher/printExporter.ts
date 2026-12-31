@@ -90,27 +90,83 @@ export function triggerBrowserPrint(): void {
     window.print();
   }
 }
+export interface PrintableSheetInput {
+  imageDataUrl?: string;
+  imageBytes?: Uint8Array;
+  mimeType?: "image/jpeg" | "image/png";
+  label?: string;
+}
+
+function decodeDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | null {
+  const match = /^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  const mime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+  const binary = atob(match[2]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return { mime, bytes };
+}
+
 export async function compileSheetsToPdfBase64(
   sheetCount: number,
-  paperSize: string = "A4"
-) {
+  paperSize: string = "A4",
+  sheets: PrintableSheetInput[] = []
+): Promise<string> {
   try {
     const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
     const dims: [number, number] =
       paperSize === "Letter" ? [612, 792] : [595.28, 841.89];
-    const pages = Math.max(1, sheetCount);
+    const margin = 28;
+    const pages = Math.max(1, sheetCount, sheets.length);
 
     for (let i = 0; i < pages; i += 1) {
       const page = doc.addPage(dims);
-      page.drawText(`PrintQR Sheet ${i + 1} (${paperSize})`, {
-        x: 48,
-        y: dims[1] - 64,
-        size: 14,
-        font,
-        color: rgb(0.15, 0.15, 0.18),
-      });
+      const sheet = sheets[i];
+      let embedded = false;
+
+      if (sheet) {
+        let bytes = sheet.imageBytes;
+        let mime = sheet.mimeType;
+
+        if (!bytes && sheet.imageDataUrl) {
+          const decoded = decodeDataUrl(sheet.imageDataUrl);
+          if (decoded) {
+            bytes = decoded.bytes;
+            mime = decoded.mime === "image/png" ? "image/png" : "image/jpeg";
+          }
+        }
+
+        if (bytes && bytes.length > 0) {
+          const img =
+            mime === "image/png"
+              ? await doc.embedPng(bytes)
+              : await doc.embedJpg(bytes);
+          const maxW = dims[0] - margin * 2;
+          const maxH = dims[1] - margin * 2;
+          const scale = Math.min(maxW / img.width, maxH / img.height, 1);
+          const drawW = img.width * scale;
+          const drawH = img.height * scale;
+          const x = (dims[0] - drawW) / 2;
+          const y = (dims[1] - drawH) / 2;
+          page.drawImage(img, { x, y, width: drawW, height: drawH });
+          embedded = true;
+        }
+      }
+
+      if (!embedded) {
+        const title = sheet?.label ?? `PrintQR Sheet ${i + 1} (${paperSize})`;
+        page.drawText(title, {
+          x: 48,
+          y: dims[1] - 64,
+          size: 14,
+          font,
+          color: rgb(0.15, 0.15, 0.18),
+        });
+      }
     }
 
     const bytes = await doc.save();
