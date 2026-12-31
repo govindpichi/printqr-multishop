@@ -55,5 +55,7 @@
       ],
       "icon": "build/icon.ico"
     }
-  }
+  },
+  "description": "PrintQR multi-tenant desktop print studio",
+  "author": "PrintQR"
 }
