@@ -37,7 +37,7 @@ interface PublisherOverlaysPanelProps {
   onReorderOverlay: (id: string, dir: 'front' | 'back' | 'forward' | 'backward') => void;
 }
 
-export const PublisherOverlaysPanel: React.FC<PublisherOverlaysPanelProps> = ({
+const PublisherOverlaysPanel: React.FC<PublisherOverlaysPanelProps> = ({
   pageId,
   overlays,
   selectedId,

@@ -35,7 +35,7 @@ export function buildSpreads(items: SpreadPageItem[], mode: SpreadMode): SpreadP
   return spreads;
 }
 
-export function movePageLeavingPlaceholder(
+function movePageLeavingPlaceholder(
   pages: SpreadPageItem[],
   fromIndex: number,
   toIndex: number

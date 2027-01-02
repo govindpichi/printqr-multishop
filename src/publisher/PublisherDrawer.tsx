@@ -59,6 +59,7 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
       return gate;
     }
     triggerBrowserPrint();
+    setNotice("Desktop print bridge unavailable; opened system print fallback.");
     return gate;
   };
   const summarizePrintablePages = buildPrintableSummary;
@@ -132,32 +133,61 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
       const snap = workspace.history.present;
       const crops = snap.crops ?? [];
       const assets = snap.assets ?? [];
+      const buildSide = (ids: string[] | undefined, fallbackLabel: string) => {
+        const items = (ids ?? []).map((id) => {
+          const crop = crops.find((c) => c.id === id);
+          const asset = crop ? assets.find((a) => a.id === crop.sourceAssetId) : undefined;
+          const url = typeof asset?.url === "string" ? asset.url : undefined;
+          const isImageUrl = url ? /^data:image\//i.test(url) : false;
+          const isPdfUrl = url ? /^data:application\/pdf/i.test(url) : false;
+          const rawBytes = (asset as { bytes?: Uint8Array; pdfBytes?: Uint8Array } | undefined)?.pdfBytes
+            ?? (asset as { bytes?: Uint8Array } | undefined)?.bytes;
+          return {
+            imageDataUrl: isImageUrl ? url : undefined,
+            pdfBytes: isPdfUrl || rawBytes ? rawBytes : undefined,
+            mimeType: isPdfUrl ? ("application/pdf" as const) : undefined,
+            rotationDeg: crop?.rotationDeg ?? 0,
+            label: crop?.label ?? asset?.name ?? id,
+          };
+        });
+        const first = items[0];
+        return {
+          items,
+          imageDataUrl: first?.imageDataUrl,
+          pdfBytes: first?.pdfBytes,
+          mimeType: first?.mimeType,
+          rotationDeg: first?.rotationDeg ?? 0,
+          label: fallbackLabel,
+        };
+      };
+
       const pdfBase64 = await compileSheetsToPdfBase64(
         targetSheets.length,
         workspace.paperSize,
         (targetSheets ?? []).map((sheet, idx) => {
-          const firstId = sheet?.front?.itemIds?.[0] ?? sheet?.back?.itemIds?.[0];
-          const crop = firstId ? crops.find((c) => c.id === firstId) : undefined;
-          const asset = crop ? assets.find((a) => a.id === crop.sourceAssetId) : undefined;
-          const imageDataUrl =
-            typeof asset?.url === "string" && /^data:image\//i.test(asset.url)
-              ? asset.url
+          const front = buildSide(sheet?.front?.itemIds, `Sheet ${idx + 1} Front`);
+          const backIds = sheet?.back?.itemIds ?? [];
+          const back =
+            workspace.duplex === "double" || backIds.length > 0
+              ? buildSide(backIds, `Sheet ${idx + 1} Back`)
               : undefined;
           return {
-            label: crop?.label ?? `PrintQR Sheet ${idx + 1} (${workspace.paperSize})`,
-            imageDataUrl,
+            ...front,
+            back,
+            label: `PrintQR Sheet ${idx + 1} (${workspace.paperSize})`,
           };
         })
       );
       return runDesktopPrintJob(
         {
           fileCount: snap.assets.length,
+          selectedCount: snap.assets.length,
           passedAdvancedEdit: snap.crops.length > 0,
         },
         {
           copies: 1,
           color: true,
-          duplexMode: workspace.viewMode === 'dual' ? 'longEdge' : 'simplex',
+          duplexMode: workspace.duplex === 'double' ? 'longEdge' : 'simplex',
           pdfBase64,
         }
       );
@@ -167,9 +197,19 @@ export const PublisherDrawer: React.FC<PublisherDrawerProps> = ({
         setNotice(gate.reason ?? 'Print blocked by gate.');
         return;
       }
+      const gateMeta = gate as { printed?: boolean; mode?: string };
+      if (gateMeta.printed === false || gateMeta.mode === 'browser') {
+        setSendingPct(null);
+        setNotice(gate.reason ?? 'Print did not complete (no desktop printer confirmation).');
+        return;
+      }
       setSendingPct(100);
-      setNotice(`Ready to print ${targetSheets.length} sheet(s) (${scope}).`);
+      setNotice(`Sent ${targetSheets.length} sheet(s) (${scope}) to print.`);
       window.setTimeout(() => setSendingPct(null), 900);
+    }).catch((err) => {
+      console.error("Publisher print failed:", err);
+      setSendingPct(null);
+      setNotice(err instanceof Error ? `Print failed: ${err.message}` : "Print failed.");
     });
   };
 
@@ -559,3 +599,6 @@ export async function printCompiledPdfGated(
   const ok = canMarkJobPrinted(res);
   return { ok, status: ok ? "Printed" : "Needs Confirmation" };
 }
+
+
+

@@ -1,9 +1,7 @@
-import { PressroomBar } from "./publisher/PressroomBar";
-﻿import './publisher/printqrTheme.css';
-import { createManualQueue, advanceQueueAfterConfirmedPrint, releaseOperatorHold, formatTopCenterPageNumber, type QueueHoldState } from "./publisher/pressroomGate";
+import './publisher/printqrTheme.css';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { PublisherDrawer, type SourceAsset } from './publisher';
+import { PublisherDrawer } from './publisher/PublisherDrawer';
 
 export interface StudioSourceFile {
   id: string;
@@ -93,14 +91,6 @@ function isPdfFile(name: string): boolean {
   return /\.pdf$/i.test(name);
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 export const PrintStudio: React.FC<PrintStudioProps> = ({
   supabase,
   orderId,
@@ -113,6 +103,7 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
   onClose,
 }) => {
   const [paperSize, setPaperSize] = useState<PaperKey>('A4');
+  const [publisherOpen, setPublisherOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'all' | 'pdf' | 'images'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [pages, setPages] = useState<SheetPage[]>(() => [
@@ -196,45 +187,9 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [undoEdit, redoEdit]);
 
-  const [selectedUids, setSelectedUids] = useState<string[]>([]);
-  const [selectedPageIds, setSelectedPageIds] = useState<string[]>([]);
-  const [skippedPageIds, setSkippedPageIds] = useState<string[]>([]);
-  const [multiSelectMode, setMultiSelectMode] = useState<boolean>(false);
-  const [draggedMediaUid, setDraggedMediaUid] = useState<string | null>(null);
-
-  const togglePageSelect = useCallback((pageId: string, multi = false) => {
-    setActivePageId(pageId);
-    setSelectedPageIds((prev) => {
-      if (!multi) return [pageId];
-      return prev.includes(pageId) ? prev.filter((id) => id !== pageId) : [...prev, pageId];
-    });
-  }, []);
-
-  const togglePageSkipPrint = useCallback((pageId: string) => {
-    setSkippedPageIds((prev) =>
-      prev.includes(pageId) ? prev.filter((id) => id !== pageId) : [...prev, pageId]
-    );
-  }, []);
 
 
-  const handleDuplicateSelected = useCallback(() => {
-    const targets = selectedUids.length > 0 ? selectedUids : selectedItemUid ? [selectedItemUid] : [];
-    if (targets.length === 0) return;
-    setPages((prev) =>
-      prev.map((pg) => {
-        const toClone = pg.items.filter((it) => targets.includes(it.uid));
-        if (toClone.length === 0) return pg;
-        const clones = toClone.map((it) => ({
-          ...it,
-          uid: makeUid(),
-          xPct: Math.min(82, it.xPct + 4),
-          yPct: Math.min(82, it.yPct + 4),
-          printed: false,
-        }));
-        return { ...pg, items: [...pg.items, ...clones] };
-      })
-    );
-  }, [selectedUids, selectedItemUid]);
+
 
 
   // Resolve preview URLs (signed first for private bucket, then public fallback)
@@ -396,29 +351,6 @@ export const PrintStudio: React.FC<PrintStudioProps> = ({
     [previewUrls, showNotice]
   );
 
-const handleDropMediaToPage = useCallback(
-    (sourceOrItemId: string, targetPageId: string, _replaceOrAppend = true) => {
-      const file = files.find((f) => f.id === sourceOrItemId);
-      if (file) {
-        addPlacedItemToPage(targetPageId, file);
-        return;
-      }
-      setPages((prev) => {
-        let moved: PlacedItem | undefined;
-        const stripped = prev.map((pg) => {
-          const found = pg.items.find((it) => it.uid === sourceOrItemId);
-          if (found) moved = found;
-          return { ...pg, items: pg.items.filter((it) => it.uid !== sourceOrItemId) };
-        });
-        if (!moved) return prev;
-        return stripped.map((pg) =>
-          pg.id === targetPageId ? { ...pg, items: [...pg.items, { ...moved!, printed: false }] } : pg
-        );
-      });
-      setActivePageId(targetPageId);
-    },
-    [files, addPlacedItemToPage]
-  );
 
   const handleBatchPlaceCheckedSources = () => {
     if (!activePage || checkedSourceIds.length === 0) return;
@@ -432,18 +364,6 @@ const handleDropMediaToPage = useCallback(
       }
     });
     setCheckedSourceIds([]);
-  };
-
-  const toggleSourceCheck = (id: string) => {
-    setCheckedSourceIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
-  };
-
-  const toggleItemCheck = (uid: string) => {
-    setCheckedItemUids((prev) =>
-      prev.includes(uid) ? prev.filter((x) => x !== uid) : [...prev, uid]
-    );
   };
 
   const setPrintedForUids = (uids: string[], printed: boolean) => {
@@ -569,7 +489,7 @@ const handleDropMediaToPage = useCallback(
   };
 
   // Quick Print ONLY sheets (never the shop dashboard)
-  const handleQuickPrint = (mode: 'active' | 'all' | 'unprinted') => {
+  const handleQuickPrint = async (mode: 'active' | 'all' | 'unprinted') => {
     const sheetsToPrint =
       mode === 'active'
         ? activePage
@@ -589,59 +509,106 @@ const handleDropMediaToPage = useCallback(
       return;
     }
 
-    const printWin = window.open('', '_blank', 'width=900,height=700');
-    if (!printWin) {
-      showNotice('Popup blocked ? allow popups for Quick Print');
+    const desktop = (window as unknown as {
+      pichiqrDesktop?: {
+        printCompiledPdf?: (payload: {
+          pdfBase64: string;
+          deviceName?: string;
+          copies?: number;
+          color?: boolean;
+          duplexMode?: 'simplex' | 'longEdge' | 'shortEdge';
+        }) => Promise<{ ok: boolean; error?: string }>;
+      };
+    }).pichiqrDesktop;
+
+    if (!desktop?.printCompiledPdf) {
+      showNotice('Quick Print requires the Electron desktop print bridge');
       return;
     }
 
-    const printedUids: string[] = [];
-    const sheetsHtml = sheetsToPrint
-      .map((pg) => {
-        const itemsHtml = pg.items
-          .map((it) => {
-            printedUids.push(it.uid);
-            const imgTag =
-              it.previewUrl && isImageFile(it.name)
-                ? `<img src="${escapeHtml(it.previewUrl)}" style="max-width:100%;max-height:110px;object-fit:contain;display:block;margin-bottom:4px;" />`
-                : '';
-            return `<div style="position:absolute;left:${it.xPct}%;top:${it.yPct}%;width:${28 * it.scale}%;transform:rotate(${it.rotation}deg);transform-origin:center;border:1px solid #cbd5e1;padding:6px;border-radius:4px;background:#fff;font-size:11px;">
-              ${imgTag}
-              <div style="font-weight:600;">${escapeHtml(it.name)}</div>
-              <div>${it.pageNumber ? `Page ${it.pageNumber} ? ` : ''}${it.colorMode.toUpperCase()} ? ${it.copies}x ? ${it.sides === 'double' ? '2-Sided' : '1-Sided'}</div>
-            </div>`;
-          })
-          .join('');
+    try {
+      const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
+      const doc = await PDFDocument.create();
+      const font = await doc.embedFont(StandardFonts.Helvetica);
+      const printedUids: string[] = [];
 
-        return `<section class="sheet">
-          <div class="sheet-meta">Sheet ${pg.number} (${paperSize})</div>
-          <div class="canvas">${itemsHtml}</div>
-        </section>`;
-      })
-      .join('');
+      for (const pg of sheetsToPrint) {
+        const page = doc.addPage([595.28, 841.89]); // A4
+        const { width, height } = page.getSize();
+        page.drawText(`Sheet ${pg.number} (${paperSize}) - ${orderId || 'Sheets'}`, {
+          x: 32,
+          y: height - 36,
+          size: 10,
+          font,
+          color: rgb(0.3, 0.35, 0.42),
+        });
 
-    printWin.document.write(`<!doctype html>
-<html>
-<head>
-  <title>Quick Print ? ${escapeHtml(orderId || 'Sheets')}</title>
-  <style>
-    @page { size: ${paperSize}; margin: 12mm; }
-    body { margin: 0; font-family: system-ui, sans-serif; background: #fff; color: #0f172a; }
-    .sheet { page-break-after: always; padding: 8px 0; }
-    .sheet:last-child { page-break-after: auto; }
-    .sheet-meta { font-size: 11px; color: #64748b; margin-bottom: 6px; }
-    .canvas { position: relative; width: 100%; aspect-ratio: ${PAPER_CONFIG[paperSize].aspectRatio}; border: 1px solid #cbd5e1; overflow: hidden; }
-  </style>
-</head>
-<body>
-  ${sheetsHtml}
-  <!-- desktop PDF bridge handles printing without browser dialog -->
-</body>
-</html>`);
-    printWin.document.close();
+        for (const it of pg.items) {
+          printedUids.push(it.uid);
+          const src = it.previewUrl || '';
+          let embedded = false;
 
-    setPrintedForUids(printedUids, true);
-    showNotice(`Sent ${sheetsToPrint.length} sheet(s) to Quick Print`);
+          if (src.startsWith('data:image/jpeg;base64,') || src.startsWith('data:image/jpg;base64,')) {
+            const bytes = Uint8Array.from(atob(src.split(',')[1] || ''), (c) => c.charCodeAt(0));
+            const img = await doc.embedJpg(bytes);
+            const fitted = img.scaleToFit(width - 64, height - 110);
+            page.drawImage(img, {
+              x: (width - fitted.width) / 2,
+              y: Math.max(36, (height - fitted.height) / 2 - 12),
+              width: fitted.width,
+              height: fitted.height,
+            });
+            embedded = true;
+          } else if (src.startsWith('data:image/png;base64,')) {
+            const bytes = Uint8Array.from(atob(src.split(',')[1] || ''), (c) => c.charCodeAt(0));
+            const img = await doc.embedPng(bytes);
+            const fitted = img.scaleToFit(width - 64, height - 110);
+            page.drawImage(img, {
+              x: (width - fitted.width) / 2,
+              y: Math.max(36, (height - fitted.height) / 2 - 12),
+              width: fitted.width,
+              height: fitted.height,
+            });
+            embedded = true;
+          }
+
+          if (!embedded) {
+            page.drawText(`${it.name} (${it.colorMode}, ${it.copies}x)`, {
+              x: 32,
+              y: height - 70,
+              size: 11,
+              font,
+              color: rgb(0.06, 0.09, 0.16),
+            });
+          }
+        }
+      }
+
+      const pdfBytes = await doc.save();
+      let binary = '';
+      for (let i = 0; i < pdfBytes.length; i += 1) {
+        binary += String.fromCharCode(pdfBytes[i]);
+      }
+      const pdfBase64 = btoa(binary);
+
+      const res = await desktop.printCompiledPdf({
+        pdfBase64,
+        copies: 1,
+        color: pages.some((pg) => (pg.items || []).some((it) => it.colorMode === 'color')),
+        duplexMode: 'simplex',
+      });
+
+      if (!res?.ok) {
+        showNotice(res?.error ? `Quick Print failed: ${res.error}` : 'Quick Print failed');
+        return;
+      }
+
+      setPrintedForUids(printedUids, true);
+      showNotice(`Sent ${sheetsToPrint.length} sheet(s) to Quick Print`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showNotice(`Quick Print error: ${msg}`);
+    }
   };
 
   const handleAddPage = () => {
@@ -669,37 +636,6 @@ const handleDropMediaToPage = useCallback(
   };
 
 
-  const handleOrganizeTwoPages = useCallback(() => {
-    setPages((prev) => {
-      const next = prev.length >= 2 ? [...prev] : [
-        prev[0] || { id: 'page_1', number: 1, items: [] },
-        { id: `page_2_${Date.now().toString(36)}`, number: 2, items: [] },
-      ];
-      const p1 = next[0];
-      const p2 = next[1];
-      const allItems = next.flatMap((pg) => pg.items);
-      const half = Math.ceil(allItems.length / 2);
-
-      const firstItems = allItems.slice(0, half).map((it, idx) => ({
-        ...it,
-        xPct: 8 + (idx % 2) * 44,
-        yPct: 8 + Math.floor(idx / 2) * 34,
-      }));
-      const secondItems = allItems.slice(half).map((it, idx) => ({
-        ...it,
-        xPct: 8 + (idx % 2) * 44,
-        yPct: 8 + Math.floor(idx / 2) * 34,
-      }));
-
-      return [
-        { ...p1, number: 1, items: firstItems },
-        { ...p2, number: 2, items: secondItems },
-        ...next.slice(2).map((pg, idx) => ({ ...pg, number: idx + 3 })),
-      ];
-    });
-    setTwoPagePreview(true);
-    showNotice('Organized items across 2 pages in Two-Page Preview');
-  }, [showNotice]);
 
   const handleAutoFitActivePage = () => {
     if (!activePage || activePage.items.length === 0) return;
@@ -1603,8 +1539,8 @@ const handleDropMediaToPage = useCallback(
                       {item.name}
                     </div>
                     <div style={{ color: '#475569', marginTop: '2px' }}>
-                      {item.pageNumber ? `P.${item.pageNumber} ? ` : ''}
-                      {item.colorMode.toUpperCase()} ? {item.copies}x ?{' '}
+                      {item.pageNumber ? `P.${item.pageNumber} \u00B7 ` : ''}
+                      {item.colorMode.toUpperCase()} \u00B7 {item.copies}x \u00B7 {' '}
                       {item.sides === 'double' ? '2-Sided' : '1-Sided'}
                     </div>
                   </div>
@@ -1737,9 +1673,7 @@ const handleDropMediaToPage = useCallback(
                     cursor: 'pointer',
                     fontSize: '11px',
                   }}
-                >
-                  ? -90?
-                </button>
+                > \u21BA -90 </button>
                 <button
                   type="button"
                   onClick={() =>
@@ -1754,9 +1688,7 @@ const handleDropMediaToPage = useCallback(
                     cursor: 'pointer',
                     fontSize: '11px',
                   }}
-                >
-                  ? +90?
-                </button>
+                > \u21BB +90 </button>
               </div>
 
               <label>
@@ -1982,7 +1914,7 @@ const handleDropMediaToPage = useCallback(
             }}
           >
             <div style={{ fontWeight: 600, fontSize: '14px' }}>
-              Select Pages ? {pdfModalFile.name}
+              Select Pages \u2014 {pdfModalFile.name}
             </div>
 
             <div
@@ -2073,6 +2005,13 @@ const handleDropMediaToPage = useCallback(
             </div>
           </div>
         </div>
+      )}
+      {publisherOpen && (
+        <PublisherDrawer
+          initialAssets={[]}
+          rates={{ bwSingle: 1, bwDouble: 1.5, colorSingle: 5, colorDouble: 8 }}
+          onClose={() => setPublisherOpen(false)}
+        />
       )}
     </div>
   );

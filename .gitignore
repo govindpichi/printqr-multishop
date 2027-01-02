@@ -15,3 +15,9 @@ dist/
 release/
 
 release-*/
+
+_a1_bak/
+_a2_bak/
+dist-electron/
+artifacts/*.zip
+archive/

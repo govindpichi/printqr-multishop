@@ -1,9 +1,9 @@
-﻿import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Layers } from 'lucide-react';
-import { OwnerStickyAd } from './OwnerStickyAd';
 import { supabase, configured } from './supabase';
-import PrintStudio, { clearStudioDraft, type StudioSourceFile } from './PrintStudio';
+import PageStudio from './PageStudio';
+import { clearStudioDraft, type StudioSourceFile } from './PrintStudio';
 
 interface OrderItemRow {
   id: string;
@@ -131,262 +131,26 @@ export const OrganizePage: React.FC = () => {
 
   return (
     <div style={{ maxWidth: '1440px', margin: '0 auto', padding: '12px 16px 24px' }}>
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '10px',
-          background: '#ffffff',
-          border: '1px solid #e2e8f0',
-          borderRadius: '12px',
-          padding: '10px 14px',
-          marginBottom: '12px',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          <Link
-            to="/admin"
-            className="btn secondary smallbtn"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-          >
-            <ArrowLeft size={14} />
-            Back to Orders
-          </Link>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Layers size={16} />
-            <strong>
-              Organize Studio {order?.order_number ? `· Order #${order.order_number}` : ''}
-            </strong>
-          </div>
-          {order?.customer_name && (
-            <span className="muted tiny">
-              {order.customer_name}
-              {order.customer_phone ? ` (${order.customer_phone})` : ''}
-            </span>
-          )}
-
-            <OwnerStickyAd slotCount={3} />
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 2</strong> · High-Speed Laser &amp; Ink
-        </div>
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 3</strong> · Bulk Paper &amp; Supplies
-        </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '12px' }}>
+        <button type="button" className="btn secondary smallbtn" onClick={() => navigate('/admin')}>
+          Back to Admin
+        </button>
+        {typeof order?.total === 'number' && (
+          <span className="tiny" style={{ fontWeight: 700 }}>
+            Current Order Total: ₹{order.total.toFixed(2)}
+          </span>
+        )}
       </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          {typeof order?.total === 'number' && (
-            <span className="tiny" style={{ fontWeight: 700 }}>
-              Current Order Total: ₹{order.total.toFixed(2)}
-            </span>
-          )}
-
-      {/* Anchored Bottom 3-Slot Ad Strip on Organize Page */}
-      <div
-        style={{
-          position: 'fixed',
-          left: 0,
-          right: 0,
-          bottom: 0,
-          zIndex: 45,
-          background: 'rgba(15, 23, 42, 0.95)',
-          borderTop: '1px solid #334155',
-          padding: '6px 12px',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-          gap: '8px',
-          alignItems: 'center',
-        }}
-      >
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 1</strong> · PrintQR Studio Partner
-        </div>
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 2</strong> · High-Speed Laser &amp; Ink
-        </div>
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 3</strong> · Bulk Paper &amp; Supplies
-        </div>
-      </div>
-          {savedBanner && (
-            <span
-              className="tiny"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '4px',
-                color: '#047857',
-                fontWeight: 700,
-              }}
-            >
-              <CheckCircle2 size={14} />
-              {savedBanner}
-            </span>
-          )}
-
-      {/* Anchored Bottom 3-Slot Ad Strip on Organize Page */}
-      <div
-        style={{
-          position: 'fixed',
-          left: 0,
-          right: 0,
-          bottom: 0,
-          zIndex: 45,
-          background: 'rgba(15, 23, 42, 0.95)',
-          borderTop: '1px solid #334155',
-          padding: '6px 12px',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-          gap: '8px',
-          alignItems: 'center',
-        }}
-      >
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 1</strong> · PrintQR Studio Partner
-        </div>
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 2</strong> · High-Speed Laser &amp; Ink
-        </div>
-        <div
-          style={{
-            background: '#1e293b',
-            color: '#f8fafc',
-            border: '1px solid #334155',
-            borderRadius: '8px',
-            padding: '6px 10px',
-            fontSize: '11px',
-            textAlign: 'center',
-            whiteSpace: 'nowrap',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-          }}
-        >
-          <strong>Ad Slot 3</strong> · Bulk Paper &amp; Supplies
-        </div>
-      </div>
-      </div>
-
-      {error && (
-        <div className="alert error" style={{ marginBottom: '12px' }}>
-          {error}
-        </div>
-      )}
 
       {loading ? (
         <div className="card" style={{ padding: '24px', textAlign: 'center' }}>
           Loading order files into Organize Studio...
         </div>
       ) : (
-        <PrintStudio
-          supabase={supabase}
-          orderId={order?.id}
-          files={files}
-          bwRate={bwRate}
-          colorRate={colorRate}
-          onApplyTotal={handleApplyTotal}
-          onRequestMoreDocs={handleRequestMoreDocs}
-          onRefreshFiles={() => fetchOrder(true)}
-          onClose={() => navigate('/admin')}
-        />
+        <PageStudio files={files} onClose={() => navigate('/admin')} />
       )}
-
-      <OwnerStickyAd slotCount={3} />
     </div>
   );
 };
-
 export default OrganizePage;
+

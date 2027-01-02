@@ -1,350 +1,16 @@
-import { resolveScopeOrderIds, canMarkJobPrinted } from "./publisher/pressroomGate";
-import { detectDocKind, getThumbnailCacheKey, MAC_STYLE_ICON_PATHS } from "./publisher/mediaPreviewIcons";
-import { runQuickPrintFullPower } from "./publisher/quickPrintRunner";
-﻿declare global {
-  interface Window {
-    pichiqrDesktop?: {
-      isDesktop?: boolean;
-      getOrdersRoot: () => Promise<string>;
-      ensureOrderFolder: (payload: { orderNumber: string; firstName?: string }) => Promise<{ folderName: string; orderDir: string; originalsDir: string; organizedDir: string }>;
-      saveOriginalFile: (payload: { orderNumber: string; firstName?: string; fileName: string; base64Data: string }) => Promise<unknown>;
-      saveOrganizedFile: (payload: { orderNumber: string; firstName?: string; fileName: string; base64Data: string }) => Promise<unknown>;
-      listOrderFiles: (payload: { orderNumber: string; firstName?: string }) => Promise<{ originals: Array<{ name: string; fullPath: string; size: number; modifiedAt: number }>; organized: Array<{ name: string; fullPath: string; size: number; modifiedAt: number }> }>;
-      openFolder: (targetPath: string) => Promise<unknown>;
-      deleteOrderFolder: (payload: { orderNumber: string; firstName?: string }) => Promise<{ deleted: boolean }>;
-    };
-  }
-}
-
-﻿import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Route, Routes, useNavigate, useParams } from 'react-router-dom';
-import { QRCodeSVG } from 'qrcode.react';
-import { supabase, configured } from './supabase';
-import PrintStudio, { clearStudioDraft, hasStudioDraft, type StudioSourceFile } from './PrintStudio';
-import OrganizePage from './OrganizePage';
-import {
-  Printer,
-  QrCode,
-  Upload,
-  FileText,
-  Store,
-  LogOut,
-  Plus,
-  Check,
-  Clock3,
-  RefreshCw,
-  ExternalLink,
-  Trash2,
-  Volume2,
-  MessageCircle,
-  Download,
-  Image as ImageIcon,
-  Layers,
-  RotateCw,
-  ArrowLeftRight,
-  Sliders,
-  ChevronDown,
-  ChevronUp,
-  ArrowDown,
-  Sparkles,
-  Camera,
-  Copy,
-  ShieldAlert,
-  X,
-} from 'lucide-react';
-import { OwnerStickyAd } from './OwnerStickyAd';
-
-function printViaDesktopBridge(title = "PrintQR Document") {
-  const bridge = (window as unknown as {
-    pichiqrDesktop?: {
-      printCompiledPdf?: (payload: {
-        title: string;
-        pageCount: number;
-        copies: number;
-        colorMode: "color" | "bw";
-        pdfBase64?: string;
-      }) => Promise<unknown>;
-    };
-  }).pichiqrDesktop;
-  if (bridge?.printCompiledPdf) {
-    void bridge.printCompiledPdf({ title, pageCount: 1, copies: 1, colorMode: "color" });
-    return;
-  }
-  console.warn("Desktop PDF print bridge unavailable; browser print dialog is disabled.");
-}
-
-
-type Shop = {
-  id: string;
-  name: string;
-  slug: string;
-  bw_price: number;
-  color_price: number;
-  bw_single_price: number;
-  color_single_price: number;
-  bw_double_price: number;
-  color_double_price: number;
-  upi_id: string | null;
-};
-
-type OrderItem = {
-  id: string;
-  file_name: string;
-  file_path: string;
-  print_type: string;
-  sides: string;
-  pages: number;
-  copies: number;
-  unit_price: number;
-  line_total: number;
-};
-
-type Order = {
-  id: string;
-  order_number: string;
-  customer_name: string;
-  customer_phone: string | null;
-  status: string;
-  total: number;
-  created_at: string;
-  payment_method: string;
-  payment_status: string;
-  paid_at: string | null;
-  items?: OrderItem[];
-};
-
-type Earning = { amount: number; paid_at: string };
-type Lang = 'en' | 'te' | 'hi';
-type OrderMode = 'print' | 'service';
-type ServiceKind = 'pan' | 'voter' | 'passport' | 'other';
-type MergeLayout = 'id-vertical' | 'id-horizontal' | 'merge-pages';
-type PaperSizeKey =
-  | 'A4'
-  | 'A3'
-  | 'A5'
-  | 'A6'
-  | 'B5'
-  | 'Letter'
-  | 'Legal'
-  | 'Executive'
-  | '4x6';
-
-type CustomerFile = {
-  id: string;
-  file: File;
-  printType: 'bw' | 'color';
-  sides: 'single' | 'double';
-  pages: number;
-  copies: number;
-  addedAt: number;
-};
-
-type SheetEditorOptions = {
-  enabled: boolean;
-  paperSize: PaperSizeKey;
-  layout: MergeLayout;
-  pageFilter: string;
-  swapOrder: boolean;
-  rotationDeg: 0 | 90 | 180 | 270;
-  fitMode: 'contain' | 'cover';
-  verticalAlign: 'top' | 'center';
-  brightness: number;
-  contrast: number;
-  forceBw: boolean;
-};
-
-type CounterPreset = {
-  id: string;
-  name: string;
-  paperSize: PaperSizeKey;
-  layout: MergeLayout;
-  rotationDeg: 0 | 90 | 180 | 270;
-  fitMode: 'contain' | 'cover';
-  verticalAlign: 'top' | 'center';
-  brightness: number;
-  contrast: number;
-  forceBw: boolean;
-};
-
-type DirectPrintSheetData = {
-  title: string;
-  subtitle: string;
-  paperSize: PaperSizeKey;
-  pages: {
-    index: number;
-    slots: {
-      label: string;
-      dataUrl: string;
-      aspectRatio: number;
-    }[];
-    layout: MergeLayout;
-    verticalAlign: 'top' | 'center';
-    fitMode: 'contain' | 'cover';
-  }[];
-};
-
-const PAPER_DIMENSIONS_MM: Record<PaperSizeKey, { w: number; h: number; label: string }> = {
-  A4: { w: 210, h: 297, label: 'A4 (210×297 mm)' },
-  A3: { w: 297, h: 420, label: 'A3 (297×420 mm)' },
-  A5: { w: 148, h: 210, label: 'A5 (148×210 mm)' },
-  A6: { w: 105, h: 148, label: 'A6 (105×148 mm)' },
-  B5: { w: 176, h: 250, label: 'B5 (176×250 mm)' },
-  Letter: { w: 215.9, h: 279.4, label: 'Letter (8.5×11 in)' },
-  Legal: { w: 215.9, h: 355.6, label: 'Legal (8.5×14 in)' },
-  Executive: { w: 184.15, h: 266.7, label: 'Executive (7.25×10.5 in)' },
-  '4x6': { w: 101.6, h: 152.4, label: '4×6 Photo (102×152 mm)' },
-};
-
-const DEFAULT_SHEET_EDITOR: SheetEditorOptions = {
-  enabled: false,
-  paperSize: 'A4',
-  layout: 'id-vertical',
-  pageFilter: '',
-  swapOrder: false,
-  rotationDeg: 0,
-  fitMode: 'contain',
-  verticalAlign: 'top',
-  brightness: 100,
-  contrast: 100,
-  forceBw: false,
-};
-
-const DEFAULT_PRESETS: CounterPreset[] = [
-  {
-    id: 'preset-id-2up',
-    name: 'A4 2-in-1 ID / Scan',
-    paperSize: 'A4',
-    layout: 'id-vertical',
-    rotationDeg: 0,
-    fitMode: 'contain',
-    verticalAlign: 'top',
-    brightness: 106,
-    contrast: 118,
-    forceBw: true,
-  },
-  {
-    id: 'preset-side-by-side',
-    name: 'A4 Side-by-Side',
-    paperSize: 'A4',
-    layout: 'id-horizontal',
-    rotationDeg: 0,
-    fitMode: 'contain',
-    verticalAlign: 'center',
-    brightness: 100,
-    contrast: 105,
-    forceBw: false,
-  },
-  {
-    id: 'preset-4x6-photo',
-    name: '4×6 Photo Sheet',
-    paperSize: '4x6',
-    layout: 'merge-pages',
-    rotationDeg: 0,
-    fitMode: 'cover',
-    verticalAlign: 'center',
-    brightness: 102,
-    contrast: 106,
-    forceBw: false,
-  },
-];
-
-const A4_PORTRAIT: [number, number] = [595.28, 841.89];
-const AD_KEY = '2756e85de994311245de8de64f3cd0c9';
-const AD_SCRIPT_SRC = 'https://bauval.org/22/2756e85de994311245de8de64f3cd0c9';
-
-const SERVICE_TAG_PREFIX = '[[SVC:';
-const SERVICE_TAG_SUFFIX = ']]';
-
-const SERVICE_KIND_LABELS: Record<ServiceKind, string> = {
-  pan: 'PAN Card',
-  voter: 'Voter ID',
-  passport: 'Passport',
-  other: 'Application / Service',
-};
-
-function getServiceLabel(kind?: string, fallbackName?: string): string {
-  if (!kind) return fallbackName || 'Print Order';
-  const normalized = kind.toLowerCase() as ServiceKind;
-  return SERVICE_KIND_LABELS[normalized] || kind.toUpperCase();
-}
-
-function encodeCustomerNameForRpc(
-  rawName: string,
-  mode: OrderMode,
-  serviceKind: ServiceKind,
-  serviceNote: string
-): string {
-  const cleanName = rawName.trim();
-  if (mode !== 'service') return cleanName;
-  const payload = JSON.stringify({
-    kind: serviceKind,
-    note: serviceNote.trim().slice(0, 120),
-    name: cleanName,
-  });
-  return `${SERVICE_TAG_PREFIX}${payload}${SERVICE_TAG_SUFFIX} ${cleanName}`.trim();
-}
-
-function parseCustomerDisplay(storedName: string): {
-  isService: boolean;
-  serviceLabel: string;
-  serviceNote: string;
-  displayName: string;
-} {
-  if (!storedName.startsWith(SERVICE_TAG_PREFIX)) {
-    return { isService: false, serviceLabel: '', serviceNote: '', displayName: storedName };
-  }
-  const endIdx = storedName.indexOf(SERVICE_TAG_SUFFIX);
-  if (endIdx === -1) {
-    return { isService: true, serviceLabel: 'Service Doc', serviceNote: '', displayName: storedName };
-  }
-  const rawJson = storedName.slice(SERVICE_TAG_PREFIX.length, endIdx);
-  const trailingName = storedName.slice(endIdx + SERVICE_TAG_SUFFIX.length).trim();
-  try {
-    const parsed = JSON.parse(rawJson);
-    return {
-      isService: true,
-      serviceLabel: getServiceLabel(parsed.kind, 'Application / Service'),
-      serviceNote: typeof parsed.note === 'string' ? parsed.note : '',
-      displayName:
-        (typeof parsed.name === 'string' && parsed.name.trim()) || trailingName || 'Customer',
-    };
-  } catch {
-    return {
-      isService: true,
-      serviceLabel: 'Application / Service',
-      serviceNote: '',
-      displayName: trailingName || storedName,
-    };
-  }
-}
-
-function parsePageFilterIndices(rawFilter: string, totalPages: number): number[] {
-  if (totalPages <= 0) return [];
-  const trimmed = rawFilter.trim();
-  if (!trimmed) {
-    return Array.from({ length: totalPages }, (_, i) => i);
-  }
-  const picked = new Set<number>();
-  for (const part of trimmed.split(',')) {
-    const token = part.trim();
-    if (!token) continue;
-    const rangeMatch = token.match(/^(\d+)\s*-\s*(\d+)$/);
-    if (rangeMatch) {
-      const start = Math.max(1, Number(rangeMatch[1]));
-      const end = Math.min(totalPages, Number(rangeMatch[2]));
-      if (start <= end) {
-        for (let p = start; p <= end; p++) picked.add(p - 1);
-      }
-      continue;
-    }
-    const singlePage = Number(token);
-    if (Number.isInteger(singlePage) && singlePage >= 1 && singlePage <= totalPages) {
-      picked.add(singlePage - 1);
-    }
-  }
-  const sorted = Array.from(picked).sort((a, b) => a - b);
-  return sorted.length > 0 ? sorted : Array.from({ length: totalPages }, (_, i) => i);
-}
+import { QRCodeSVG } from "qrcode.react";
+import { canMarkJobPrinted, resolveScopeOrderIds } from "./publisher/pressroomGate";
+import { OrganizePage } from "./OrganizePage";
+import { PrintStudio } from "./PrintStudio";
+import { DEFAULT_PRESETS, DEFAULT_SHEET_EDITOR, type CounterPreset, type CustomerFile, type Earning, type Lang, type MergeLayout, type Order, type OrderItem, type OrderMode, type ServiceKind, type SheetEditorOptions, type Shop, type StudioSourceFile } from "./core/appTypes";
+import { A4_PORTRAIT, PAPER_DIMENSIONS_MM, type DirectPrintSheetData, type PaperSizeKey } from "./core/printLayout";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Link, Route, Routes, useParams } from "react-router-dom";
+import { ArrowDown, ArrowLeftRight, Camera, Check, ChevronDown, ChevronUp, Clock3, Copy, Download, ExternalLink, FileText, ImageIcon, Layers, LogOut, MessageCircle, Plus, Printer, QrCode, RefreshCw, RotateCw, ShieldAlert, Sliders, Sparkles, Store, Trash2, Upload, Volume2, X } from "lucide-react";
+import ResetPassword from "./pages/ResetPasswordPage";
+import {  supabase , configured } from "./supabase";
+import { printViaDesktopBridge } from "./lib/printBridge";
+import { escapeXmlText, getPublicAppBaseUrl, getServiceLabel, encodeCustomerNameForRpc, parseCustomerDisplay, parsePageFilterIndices, formatWhatsAppPhone, pdfBytesToBlob, uint8ToBase64 } from "./lib/appHelpers";
 
 const CUSTOMER_COPY: Record<
   Lang,
@@ -653,14 +319,6 @@ const makeUploadId = () => {
   });
 };
 
-function formatWhatsAppPhone(raw?: string | null): string {
-  if (!raw) return '';
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.length === 10) return `91${digits}`;
-  return digits;
-}
-
 function playUrgentChime() {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
@@ -722,14 +380,6 @@ function speakUrgentAlert(phrase: string, preferredVoiceName?: string) {
 }
 
 function SetupNotice() {
-  const printViaDesktopBridge = (title = "PrintQR Document") => {
-    const bridge = (window as unknown as { pichiqrDesktop?: { printCompiledPdf?: (payload: { title: string; pageCount: number; copies: number; colorMode: "color" | "bw"; pdfBase64?: string }) => Promise<unknown> } }).pichiqrDesktop;
-    if (bridge?.printCompiledPdf) {
-      void bridge.printCompiledPdf({ title, pageCount: 1, copies: 1, colorMode: "color" });
-      return;
-    }
-    console.warn("Desktop PDF print bridge unavailable; browser print dialog is disabled.");
-  };
   return (
     <div className="notice">
       <b>Backend setup required</b>
@@ -1043,123 +693,16 @@ async function imageToA4Pdf(
   return pdf.save();
 }
 
-function pdfBytesToBlob(bytes: Uint8Array): Blob {
-  const buffer = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(buffer).set(bytes);
-  return new Blob([buffer], { type: 'application/pdf' });
-}
 
-function buildBannerSrcDoc(): string {
-  return `
-    <!doctype html>
-    <html>
-      <head>
-        <style>
-          html, body {
-            margin: 0;
-            padding: 0;
-            width: 320px;
-            height: 50px;
-            overflow: hidden;
-            background: transparent;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-          }
-        </style>
-      </head>
-      <body>
-        <script>
-          atOptions = {
-            'key' : '${AD_KEY}',
-            'format' : 'iframe',
-            'height' : 50,
-            'width' : 320,
-            'params' : {}
-          };
-        </script>
-        <script data-cfasync="false" src="${AD_SCRIPT_SRC}"></script>
-      </body>
-    </html>
-  `;
-}
 
 function ConfirmationBannerAd({ placement }: { placement: 'below' }) {
   const [hidden, setHidden] = useState(false);
-  const srcDoc = useMemo(() => buildBannerSrcDoc(), []);
-
   if (hidden) return null;
-
-  return (
-    <div
-      data-ad-placement={placement}
-      style={{
-        marginTop: '14px',
-        padding: '8px 10px',
-        borderRadius: '12px',
-        border: '1px solid rgba(148, 163, 184, 0.28)',
-        background: 'rgba(255, 255, 255, 0.04)',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-      }}
-    >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: '336px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 4px 4px',
-          fontSize: '10px',
-          opacity: 0.7,
-        }}
-      >
-        <span>Sponsored</span>
-        <button
-          type="button"
-          onClick={() => setHidden(true)}
-          aria-label="Hide banner"
-          style={{
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer',
-            padding: '0 4px',
-            fontSize: '12px',
-            lineHeight: 1,
-            color: 'inherit',
-          }}
-        >
-          ×
-        </button>
-      </div>
-      <iframe
-        title="Confirmation page banner ad"
-        srcDoc={srcDoc}
-        sandbox="allow-scripts allow-same-origin"
-        width={320}
-        height={50}
-        scrolling="no"
-        frameBorder="0"
-        style={{
-          width: '320px',
-          height: '50px',
-          border: 'none',
-        }}
-      />
-    </div>
-  );
+  return null;
 }
 
-function escapeXmlText(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+
+
 
 function buildFloralQrPosterSvg(params: {
   shopName: string;
@@ -1182,19 +725,13 @@ function buildFloralQrPosterSvg(params: {
   const qrBoxY = 315;
   const qrPad = 24;
   const qrRenderSize = qrBoxSize - qrPad * 2;
-  const qrInnerX = qrBoxX + qrPad;
-  const qrInnerY = qrBoxY + qrPad;
-
-  clonedQr.setAttribute('x', String(qrInnerX));
-  clonedQr.setAttribute('y', String(qrInnerY));
-  clonedQr.setAttribute('width', String(qrRenderSize));
-  clonedQr.setAttribute('height', String(qrRenderSize));
-  clonedQr.setAttribute('viewBox', viewBoxAttr);
-  clonedQr.removeAttribute('style');
-
+const safeShopName = escapeXmlText(shopName.slice(0, 60));
+  clonedQr.setAttribute("viewBox", viewBoxAttr);
+  clonedQr.setAttribute("width", String(qrRenderSize));
+  clonedQr.setAttribute("height", String(qrRenderSize));
+  clonedQr.setAttribute("x", String(qrBoxX + qrPad));
+  clonedQr.setAttribute("y", String(qrBoxY + qrPad));
   const embeddedQrSvg = serializer.serializeToString(clonedQr);
-
-  const safeShopName = escapeXmlText(shopName.slice(0, 60));
   const safeShopUrl = escapeXmlText(shopUrl.slice(0, 120));
 
   const linkBoxX = 170;
@@ -1395,16 +932,25 @@ function DirectPrintModal({
           <div>
             <b>{sheetData.title}</b>
             <div className="tiny muted">
-              {sheetData.subtitle} · {paper.label} · Prints directly from browser (no Acrobat needed)
+              {sheetData.subtitle} · {paper.label} · Prints via PrintQR desktop bridge when available (no Acrobat needed)
             </div>
           </div>
           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
             <button
               type="button"
               className="btn primary smallbtn"
-              onClick={() => printViaDesktopBridge("PrintQR Order")}
+              onClick={async () => {
+                const { PDFDocument, StandardFonts } = await import("pdf-lib");
+                const doc = await PDFDocument.create();
+                const page = doc.addPage([595.28, 841.89]);
+                const font = await doc.embedFont(StandardFonts.Helvetica);
+                page.drawText(String(sheetData?.title || "PrintQR Order"), { x: 36, y: 780, size: 14, font });
+                const pdfBase64 = uint8ToBase64(await doc.save());
+                const res = await printViaDesktopBridge({ title: sheetData?.title || "PrintQR Order", pdfBase64 });
+                if (!res.ok) window.dispatchEvent(new CustomEvent("printqr:notice", { detail: { message: res.error || "Desktop print failed.", tone: "error" } }));
+              }}
             >
-              <Printer size={15} /> Print now (no Acrobat)
+              <Printer size={15} /> Print now (Desktop Bridge)
             </button>
             <button type="button" className="btn secondary smallbtn" onClick={onClose}>
               <X size={15} /> Close
@@ -1685,7 +1231,7 @@ function ShopPage() {
       mode === 'service'
         ? 0
         : entries.reduce(
-            (sum, e) => sum + rate(e.printType, e.sides) * sheetCount(e) * e.copies,
+            (sum, e) => sum + (rate(e.printType, e.sides) ?? 0) * sheetCount(e) * e.copies,
             0
           ),
     [mode, entries, shop]
@@ -1892,7 +1438,58 @@ function ShopPage() {
     );
   }
 
-  async function appendExtraFilesToExistingOrder() {
+  async function fileToBase64(file: File | Blob): Promise<string> {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < buf.length; i += chunkSize) {
+    bin += String.fromCharCode(...buf.subarray(i, i + chunkSize));
+  }
+  return btoa(bin);
+}
+
+async function mirrorOrderFilesToDesktop(params: {
+  orderNumber: string;
+  firstName: string;
+  originals: Array<{ name: string; blob: Blob }>;
+  organizedPdf?: { name: string; blob: Blob };
+}) {
+  const api = window.pichiqrDesktop as any;
+  if (!api?.ensureOrderFolder) return;
+
+  await api.ensureOrderFolder({
+    orderNumber: params.orderNumber,
+    firstName: params.firstName,
+  });
+
+  if (api.saveOriginalFile) {
+    for (const item of params.originals) {
+      const base64Data = await fileToBase64(item.blob);
+      await api
+        .saveOriginalFile({
+          orderNumber: params.orderNumber,
+          firstName: params.firstName,
+          fileName: item.name,
+          base64Data,
+        })
+        .catch(() => {});
+    }
+  }
+
+  if (params.organizedPdf && api.saveOrganizedFile) {
+    const base64Data = await fileToBase64(params.organizedPdf.blob);
+    await api
+      .saveOrganizedFile({
+        orderNumber: params.orderNumber,
+        firstName: params.firstName,
+        fileName: params.organizedPdf.name,
+        base64Data,
+      })
+      .catch(() => {});
+  }
+}
+
+async function appendExtraFilesToExistingOrder() {
     setPrevOrderStatus(
       'Adding files to previous orders is temporarily unavailable while secure recovery is being updated.'
     );
@@ -1903,13 +1500,6 @@ function ShopPage() {
       'Reordering previous files is temporarily unavailable while secure file recovery is being updated.'
     );
   }
-  function applyPrintTypeToSelected(nextType: 'bw' | 'color') {
-    if (selectedFileIds.length === 0) return;
-    setEntries((old) =>
-      old.map((item) => (selectedFileIds.includes(item.id) ? { ...item, printType: nextType } : item))
-    );
-  }
-
   function applyPrintTypeToAll(nextType: 'bw' | 'color') {
     setEntries((old) => old.map((item) => ({ ...item, printType: nextType })));
   }
@@ -1918,75 +1508,6 @@ function ShopPage() {
     const clamped = Math.max(1, Math.min(100, Number(bulkCopiesValue) || 1));
     setEntries((old) => old.map((item) => ({ ...item, copies: clamped })));
   }
-
-async function uploadFileResumableOrDirect(
-  storagePath: string,
-  body: Blob | File,
-  contentType: string,
-  onBytes: (deltaBytes: number) => void
-): Promise<void> {
-  const supabaseUrl = (import.meta as any).env?.VITE_SUPABASE_URL as string | undefined;
-  const supabaseAnonKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY as string | undefined;
-  const totalBytes = body.size || 1;
-  let lastReported = 0;
-
-  if (supabaseUrl && supabaseAnonKey && totalBytes > 1024 * 1024) {
-    try {
-      if (!(window as any).tus) {
-        await new Promise<void>((res, rej) => {
-          const sc = document.createElement('script');
-          sc.src = 'https://cdn.jsdelivr.net/npm/tus-js-client@4.1.0/dist/tus.min.js';
-          sc.onload = () => res();
-          sc.onerror = () => rej(new Error('tus client load failed'));
-          document.head.appendChild(sc);
-        });
-      }
-      const Tus = (window as any).tus;
-      await new Promise<void>((resolve, reject) => {
-        const upload = new Tus.Upload(body, {
-          endpoint: `${supabaseUrl.replace(/\/$/, '')}/storage/v1/upload/resumable`,
-          retryDelays: [0, 800, 1800, 3500],
-          removeFingerprintOnSuccess: true,
-          chunkSize: 1024 * 1024,
-          headers: {
-            authorization: `Bearer ${supabaseAnonKey}`,
-            apikey: supabaseAnonKey,
-            'x-upsert': 'false',
-          },
-          metadata: {
-            bucketName: 'print-files',
-            objectName: storagePath,
-            contentType,
-            cacheControl: '3600',
-          },
-          onProgress: (bytesUploaded: number) => {
-            const delta = Math.max(0, bytesUploaded - lastReported);
-            lastReported = bytesUploaded;
-            if (delta > 0) onBytes(delta);
-          },
-          onError: (err: any) => reject(err),
-          onSuccess: () => {
-            const rem = Math.max(0, totalBytes - lastReported);
-            lastReported = totalBytes;
-            if (rem > 0) onBytes(rem);
-            resolve();
-          },
-        });
-        upload.start();
-      });
-      return;
-    } catch {
-      // Fall back cleanly to standard Supabase Storage upload
-    }
-  }
-
-  const { error: upErr } = await supabase.storage
-    .from('print-files')
-    .upload(storagePath, body, { upsert: false, contentType });
-  if (upErr) throw upErr;
-  const rem = Math.max(0, totalBytes - lastReported);
-  if (rem > 0) onBytes(rem);
-}
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -2046,7 +1567,7 @@ async function uploadFileResumableOrDirect(
             .from('print-files')
             .upload(path, blob, { upsert: false, contentType: 'application/pdf' });
           if (upErr) throw upErr;
-          const unit = rate(item.printType, item.sides);
+          const unit = rate(item.printType, item.sides) ?? (item.printType === "bw" ? 3 : 5);
           const sheets = sheetCount(item);
           const line = unit * sheets * item.copies;
           total += line;
@@ -2064,7 +1585,6 @@ async function uploadFileResumableOrDirect(
       }
 
       if (rows.length > 30) throw new Error('Too many files in a single submission.');
-      const orderNumber = `PQ-${Date.now().toString().slice(-7)}`;
       const encodedName = encodeCustomerNameForRpc(name, mode, serviceKind, serviceNote);
       const effectivePayment = mode === 'service' ? 'counter' : paymentMethod;
 
@@ -2074,20 +1594,49 @@ async function uploadFileResumableOrDirect(
         b.toString(16).padStart(2, '0')
       ).join('');
 
-      const { data: orderId, error } = await supabase.rpc('submit_customer_order_with_tracking', {
-        p_shop_id: shop.id,
-        p_order_number: orderNumber,
-        p_customer_name: encodedName,
-        p_customer_phone: null,
-        p_payment_method: effectivePayment,
-        p_items: rows,
-        p_tracking_token: newTrackingToken,
-      });
-      if (error) throw error;
+      const MAX_ORDER_ATTEMPTS = 3;
+      let orderNumber = `PQ-${Date.now().toString().slice(-7)}`;
+      let orderId: string | null = null;
+      let lastError: any = null;
+
+      for (let attempt = 1; attempt <= MAX_ORDER_ATTEMPTS; attempt++) {
+        if (attempt > 1) {
+          const suffix = `${Date.now().toString().slice(-6)}${Math.floor(Math.random() * 90 + 10)}`;
+          orderNumber = `PQ-${suffix}`;
+        }
+        const { data, error } = await supabase.rpc('submit_customer_order_with_tracking', {
+          p_shop_id: shop.id,
+          p_order_number: orderNumber,
+          p_customer_name: encodedName,
+          p_customer_phone: null,
+          p_payment_method: effectivePayment,
+          p_items: rows,
+          p_tracking_token: newTrackingToken,
+        });
+        if (!error) {
+          orderId = data;
+          lastError = null;
+          break;
+        }
+        lastError = error;
+        const isUniqueViolation =
+          error?.code === '23505' || /duplicate key|unique constraint/i.test(String(error?.message || ''));
+        if (!isUniqueViolation || attempt === MAX_ORDER_ATTEMPTS) {
+          throw error;
+        }
+      }
+      if (lastError) throw lastError;
       if (!orderId) {
         throw new Error('The shop did not return an order confirmation. Please try again.');
       }
       setOrderNo(orderNumber);
+      void mirrorOrderFilesToDesktop({
+        orderNumber,
+        firstName: name.trim(),
+        originals: entries
+          .filter((e): e is typeof e & { file?: File } => Boolean((e as { file?: File }).file))
+          .map((e) => ({ name: e.file!.name, blob: e.file! })),
+      }).catch(() => {});
       setTrackingToken(newTrackingToken);
       localStorage.setItem(`pichiqr_tracking_${shop.id}_${orderNumber}`, newTrackingToken);
       localStorage.setItem('pichiqr_active_order', orderNumber);
@@ -2106,9 +1655,7 @@ async function uploadFileResumableOrDirect(
 
   function buildUpiUri(amountToPay: number): string {
     if (!shop?.upi_id) return '';
-    return `upi://pay?pa=${encodeURIComponent(shop.upi_id)}&pn=${encodeURIComponent(
-      shop.name
-    )}&am=${Number(amountToPay).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`PrintQR ${orderNo}`)}`;
+    return `upi://pay?pa=${encodeURIComponent(shop.upi_id || "")}&pn=${encodeURIComponent(shop.name || "")}&am=${Number(amountToPay).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`PrintQR ${orderNo}`)}`;
   }
 
   function shareOrderViaWhatsApp() {
@@ -2122,7 +1669,7 @@ async function uploadFileResumableOrDirect(
       : `PrintQR Order (${shop?.name || 'Shop'})\nOrder No: ${orderNo}\nCustomer: ${customerLabel}\nAmount: ${money(
           finalAmt
         )}\nPayment: ${paymentMethod === 'upi' ? 'UPI' : 'Cash at counter'}`;
-    const trackingLink = `${window.location.origin}${window.location.pathname}?order=${encodeURIComponent(orderNo)}#track=${trackingToken}`;
+    const trackingLink = `${getPublicAppBaseUrl()}/?order=${encodeURIComponent(orderNo)}#track=${trackingToken}`;
     const url = `https://api.whatsapp.com/send?text=${encodeURIComponent(`${summary}\nTrack your order: ${trackingLink}`)}`;
     window.open(url, '_blank', 'noopener,noreferrer');
   }
@@ -2247,16 +1794,34 @@ async function uploadFileResumableOrDirect(
                   if (!picked || picked.length === 0 || !shop || !orderNo) return;
                   setExtraUploading(true);
                   setExtraUploadStatus('');
+                  const MAX_EXTRA_FILE_BYTES = 20 * 1024 * 1024;
+                  const uploadedPaths: string[] = [];
                   try {
-                    const { data: ordRow } = await supabase
-                      .from('orders')
-                      .select('id')
-                      .eq('shop_id', shop.id)
-                      .eq('order_number', orderNo)
-                      .maybeSingle();
-                    if (!ordRow?.id) throw new Error('Order reference not found.');
+                    const pickedFiles = Array.from(picked);
+                    for (const f of pickedFiles) {
+                      if (f.size > MAX_EXTRA_FILE_BYTES) {
+                        throw new Error(`"${f.name}" exceeds the 20 MB upload limit.`);
+                      }
+                    }
 
-                    for (const f of Array.from(picked)) {
+                    const trackingToken =
+                      localStorage.getItem(`pichiqr_tracking_${shop.id}_${orderNo}`) || '';
+                    if (!trackingToken) {
+                      throw new Error('Missing order tracking token. Please reopen your order tracking link.');
+                    }
+
+                    const newItems: Array<{
+                      file_name: string;
+                      file_path: string;
+                      print_type: string;
+                      sides: string;
+                      pages: number;
+                      copies: number;
+                      unit_price: number;
+                      line_total: number;
+                    }> = [];
+
+                    for (const f of pickedFiles) {
                       const isPdfFile = f.type.includes('pdf') || f.name.toLowerCase().endsWith('.pdf');
                       const bytes = isPdfFile
                         ? new Uint8Array(await f.arrayBuffer())
@@ -2269,9 +1834,9 @@ async function uploadFileResumableOrDirect(
                         .from('print-files')
                         .upload(storagePath, blob, { upsert: false, contentType: 'application/pdf' });
                       if (uErr) throw uErr;
+                      uploadedPaths.push(storagePath);
 
-                      await supabase.from('order_items').insert({
-                        order_id: ordRow.id,
+                      newItems.push({
                         file_name: outName,
                         file_path: storagePath,
                         print_type: 'color',
@@ -2282,15 +1847,24 @@ async function uploadFileResumableOrDirect(
                         line_total: 0,
                       });
                     }
-                    await supabase
-                      .from('orders')
-                      .update({ status: 'new' })
-                      .eq('id', ordRow.id);
+
+                    const { error: appendErr } = await supabase.rpc('append_customer_order_items', {
+                      p_shop_id: shop.id,
+                      p_order_number: orderNo,
+                      p_tracking_token: trackingToken,
+                      p_items: newItems,
+                    });
+                    if (appendErr) throw appendErr;
+
                     setShopNeedsMoreDocs(false);
-                    setExtraUploadStatus(`Uploaded ${picked.length} remaining file(s) to the shop!`);
+                    setExtraUploadStatus(`Uploaded ${pickedFiles.length} remaining file(s) to the shop!`);
                   } catch (err: any) {
+                    if (uploadedPaths.length > 0) {
+                      await supabase.storage.from('print-files').remove(uploadedPaths).catch(() => {});
+                    }
                     setExtraUploadStatus(err?.message || 'Could not upload remaining files.');
                   } finally {
+                    ev.target.value = '';
                     setExtraUploading(false);
                   }
                 }}
@@ -3068,9 +2642,6 @@ function Admin() {
   const [shop, setShop] = useState<Shop | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
   const [earnings, setEarnings] = useState<Earning[]>([]);
-  const [expandedCompletedIds, setExpandedCompletedIds] = useState<Record<string, boolean>>({});
-  const [dailyResetAt, setDailyResetAt] = useState<string>(() => localStorage.getItem('printqr_daily_reset_at') || '');
-  const [monthlyResetAt, setMonthlyResetAt] = useState<string>(() => localStorage.getItem('printqr_monthly_reset_at') || '');
   const [offlineAmountInput, setOfflineAmountInput] = useState<string>('');
   const [offlineNoteInput, setOfflineNoteInput] = useState<string>('');
   const [offlineEntries, setOfflineEntries] = useState<
@@ -3119,7 +2690,6 @@ function Admin() {
     setOfflineEntries((prev) => prev.filter((e) => e.id !== id));
   };
   const [deletingOrderId, setDeletingOrderId] = useState<string | null>(null);
-  const [checkedOrderItems, setCheckedOrderItems] = useState<Record<string, string[]>>({});
   const [skippableAdOpen, setSkippableAdOpen] = useState<boolean>(false);
   const [skippableCountdown, setSkippableCountdown] = useState<number>(3);
   const [error, setError] = useState('');
@@ -3133,12 +2703,6 @@ function Admin() {
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
   const [offlineHistoryOpen, setOfflineHistoryOpen] = useState(false);
   const [fileRoutingMap, setFileRoutingMap] = useState<Record<string, 'pending' | 'quick' | 'advanced' | 'omitted'>>({});
-  const [returnOrderCode, setReturnOrderCode] = useState<string>(() => {
-    try {
-      const params = new URLSearchParams(window.location.search);
-      return params.get('order') || localStorage.getItem('pichiqr_last_order_code') || '';
-    } catch { return ''; }
-  });
   const [previewDoc, setPreviewDoc] = useState<{
     orderId: string;
     itemId: string;
@@ -3377,7 +2941,7 @@ function Admin() {
     setError('');
     const { error: authErr } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: `${window.location.origin}/admin` },
+      options: { redirectTo: `${getPublicAppBaseUrl()}/admin` },
     });
     if (authErr) setError(authErr.message);
   }
@@ -3392,7 +2956,7 @@ function Admin() {
       redirectTo: 'https://printqr-multishop.netlify.app/reset-password',
     });
     if (resetErr) setError(resetErr.message);
-    else alert('Password reset email sent. Please check your inbox.');
+    else setError('Password reset email sent. Please check your inbox.');
   }
 
   async function createShop(e: React.FormEvent) {
@@ -3555,7 +3119,7 @@ function Admin() {
         .eq('id', order.id)
         .eq('shop_id', shop.id);
       if (!deleteError && window.pichiqrDesktop?.deleteOrderFolder) {
-        await window.pichiqrDesktop.deleteOrderFolder({ orderNumber: order.order_number, firstName: info.displayName }).catch(() => {});
+        await (window.pichiqrDesktop as { deleteOrderFolder?: (payload: { orderNumber: string; firstName: string }) => Promise<unknown> } | undefined)?.deleteOrderFolder?.({ orderNumber: order.order_number || "", firstName: info.displayName || "Customer" })?.catch(() => {});
       }
       if (deleteError) {
         setError(
@@ -3594,7 +3158,15 @@ function Admin() {
 
       const orderIds = orders.map((o) => o.id);
       if (orderIds.length > 0) {
-        await supabase.from('orders').delete().in('id', orderIds).eq('shop_id', shop.id);
+        const { error: delErr } = await supabase
+          .from('orders')
+          .delete()
+          .in('id', orderIds)
+          .eq('shop_id', shop.id);
+        if (delErr) {
+          setError(`Files were removed, but order records could not be deleted: ${delErr.message}`);
+          return;
+        }
       }
 
       setOrders([]);
@@ -3686,14 +3258,6 @@ function Admin() {
     setPresets((prev) => [nextPreset, ...prev.slice(0, 7)]);
     setPresetNameInput('');
     setError(`Saved counter preset "${label}".`);
-  }
-
-  function toggleMergeItem(orderId: string, itemId: string) {
-    setMergeSelection((prev) => {
-      const cur = prev[orderId] || [];
-      const next = cur.includes(itemId) ? cur.filter((id) => id !== itemId) : [...cur, itemId];
-      return { ...prev, [orderId]: next };
-    });
   }
 
   async function buildPreparedSheetAssets(order: Order, opts: SheetEditorOptions) {
@@ -4056,7 +3620,7 @@ function Admin() {
 
   function copyRemoteUploadInvite() {
     if (!shop) return;
-    const shopUrl = `${window.location.origin}/s/${shop.slug}`;
+    const shopUrl = `${getPublicAppBaseUrl()}/s/${(shop.slug || "")}`;
     const msg = `Hello, this is ${shop.name}. Please upload the print/service files here: ${shopUrl}\nTip: Please enter the customer's name (the person at our counter) in "Your name" so we can match it immediately.`;
     navigator.clipboard?.writeText(msg);
     setError('Copied remote family / WhatsApp upload link message.');
@@ -4169,7 +3733,7 @@ function Admin() {
   const combinedTodayEarnings = todayEarnings + todayOfflineTotal;
   const combinedMonthEarnings = monthEarnings + monthOfflineTotal;
   const allEarnings = rawAllEarnings + allOfflineTotal;
-  const url = `${window.location.origin}/s/${shop.slug}`;
+  const url = `${getPublicAppBaseUrl()}/s/${(shop.slug || "")}`;
 
   return (
     <main className="dashboard">
@@ -4402,7 +3966,7 @@ function Admin() {
           <button
             type="button"
             className="btn secondary full"
-            onClick={() => downloadFloralQrPoster(shop.name, shop.slug, url)}
+            onClick={() => downloadFloralQrPoster(shop.name || "", (shop.slug || "") || "", url)}
           >
             Download QR code
           </button>
@@ -4727,7 +4291,7 @@ function Admin() {
                     <span className="count-pill" style={{ marginRight: '6px' }}>
                       #{serialNumber}
                     </span>
-                    <b>{o.order_number}</b>
+                    <b>{(o.order_number || "")}</b>
                     <span className={`status ${o.status}`}>{o.status}</span>
                     {info.isService && <span className="status">{info.serviceLabel}</span>}
                     {!info.isService && (
@@ -4899,8 +4463,20 @@ function Admin() {
                             type="button"
                             className="btn secondary smallbtn"
                             onClick={() => {
-                              setFileRoutingMap((prev) => ({ ...prev, [o.id]: 'quick' }));
-                              printViaDesktopBridge("PrintQR Order");
+                              void (async () => {
+                                const { PDFDocument, StandardFonts } = await import("pdf-lib");
+                                const doc = await PDFDocument.create();
+                                const page = doc.addPage([595.28, 841.89]);
+                                const font = await doc.embedFont(StandardFonts.Helvetica);
+                                page.drawText(`Order ${o.order_number || o.id}`, { x: 36, y: 780, size: 14, font });
+                                const pdfBase64 = uint8ToBase64(await doc.save());
+                                const res = await printViaDesktopBridge({ title: `Order ${o.order_number || o.id}`, pdfBase64 });
+                                if (!res.ok) {
+                                  window.dispatchEvent(new CustomEvent("printqr:notice", { detail: { message: res.error || "Desktop print failed.", tone: "error" } }));
+                                  return;
+                                }
+                                setFileRoutingMap((prev) => ({ ...prev, [o.id]: 'quick' }));
+                              })();
                             }}
                           >
                             Print at a Time
@@ -4929,12 +4505,9 @@ function Admin() {
                               className="btn secondary smallbtn"
                               onClick={async () => {
                                 const info = parseCustomerDisplay(o.customer_name);
-                                const folderInfo = await window.pichiqrDesktop?.ensureOrderFolder({
-                                  orderNumber: o.order_number,
-                                  firstName: info.displayName,
-                                });
-                                if (folderInfo?.orderDir) {
-                                  await window.pichiqrDesktop?.openFolder(folderInfo.orderDir);
+                                const folderInfo = (await window.pichiqrDesktop?.ensureOrderFolder?.({ orderNumber: o.order_number || "", firstName: info.displayName || "Customer" })) as { orderDir?: string } | undefined;
+                                if ((folderInfo as { orderDir?: string } | null)?.orderDir) {
+                                  await window.pichiqrDesktop?.openFolder?.((folderInfo as { orderDir?: string }).orderDir);
                                 }
                               }}
                             >
@@ -4957,7 +4530,7 @@ function Admin() {
                               copies: it.copies || 1,
                               pages: it.pages || 1,
                             }))}
-                            onApplyTotal={(calculatedTotal) => {
+                            onApplyTotal={(calculatedTotal: number) => {
                               setFinalPriceMap((prev) => ({
                                 ...prev,
                                 [o.id]: String(calculatedTotal),
@@ -5444,162 +5017,54 @@ function Admin() {
           </div>
         </div>
       )}
-
-      
-      <OwnerStickyAd />
     </main>
   );
 }
 
-function ResetPassword() {
-  const [checking, setChecking] = useState(true);
-  const [recoverySession, setRecoverySession] = useState(false);
-  const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [error, setError] = useState('');
-  const [success, setSuccess] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
-
+function PrintToastHost() {
+  const [toast, setToast] = useState<{ message: string; tone: "error" | "info" } | null>(null);
   useEffect(() => {
-    let mounted = true;
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'PASSWORD_RECOVERY' && session) {
-        setRecoverySession(true);
-        setChecking(false);
-      }
-    });
-
-    supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      const query = new URLSearchParams(window.location.search);
-      const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-      const isRecoveryLink =
-        query.get('type') === 'recovery' ||
-        hash.get('type') === 'recovery' ||
-        query.has('code');
-      if (data.session && isRecoveryLink) {
-        setRecoverySession(true);
-      }
-      setChecking(false);
-    });
-
+    let timer: number | undefined;
+    const onNotice = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; tone?: "error" | "info" }>).detail;
+      if (!detail?.message) return;
+      setToast({ message: detail.message, tone: detail.tone ?? "error" });
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setToast(null), 4500);
+    };
+    window.addEventListener("printqr:notice", onNotice);
     return () => {
-      mounted = false;
-      subscription.unsubscribe();
+      window.removeEventListener("printqr:notice", onNotice);
+      window.clearTimeout(timer);
     };
   }, []);
-
-  async function updatePassword(e: React.FormEvent) {
-    e.preventDefault();
-    setError('');
-    if (password.length < 8) {
-      setError('Your password must contain at least 8 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('The passwords do not match.');
-      return;
-    }
-    setBusy(true);
-    const { error: updErr } = await supabase.auth.updateUser({ password });
-    if (updErr) setError(updErr.message);
-    else setSuccess(true);
-    setBusy(false);
-  }
-
-  if (checking) {
-    return (
-      <main className="narrow">
-        <div className="panel">
-          <p>Verifying your password reset link…</p>
-        </div>
-      </main>
-    );
-  }
-
-  if (!recoverySession) {
-    return (
-      <main className="narrow">
-        <div className="panel">
-          <h2>Invalid or expired reset link</h2>
-          <p className="muted">
-            Please request a new password reset email from the admin login page.
-          </p>
-          <button className="btn primary full" onClick={() => navigate('/admin')}>
-            Back to admin login
-          </button>
-        </div>
-      </main>
-    );
-  }
-
-  if (success) {
-    return (
-      <main className="narrow">
-        <div className="panel success">
-          <Check size={36} />
-          <h2>Password updated!</h2>
-          <p>You can now continue to your shop admin dashboard.</p>
-          <button className="btn primary full" onClick={() => navigate('/admin')}>
-            Continue to admin
-          </button>
-        </div>
-      </main>
-    );
-  }
-
+  if (!toast) return null;
   return (
-    <main className="narrow">
-      <form className="panel form" onSubmit={updatePassword}>
-        <div className="eyebrow">ACCOUNT SECURITY</div>
-        <h1>Set a new password</h1>
-        <p className="muted">Choose a new password for your PrintQR shop owner account.</p>
-        <div className="field">
-          <label>New password</label>
-          <input
-            type="password"
-            required
-            minLength={8}
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="At least 8 characters"
-          />
-        </div>
-        <div className="field">
-          <label>Confirm new password</label>
-          <input
-            type="password"
-            required
-            minLength={8}
-            autoComplete="new-password"
-            value={confirmPassword}
-            onChange={(e) => setConfirmPassword(e.target.value)}
-            placeholder="Enter the password again"
-          />
-        </div>
-        {error && <p className="message">{error}</p>}
-        <button className="btn primary full" disabled={busy}>
-          {busy ? 'Updating password…' : 'Update password'}
-        </button>
-      </form>
-    </main>
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        position: "fixed",
+        right: 20,
+        bottom: 20,
+        zIndex: 9999,
+        padding: "10px 14px",
+        borderRadius: 10,
+        background: toast.tone === "error" ? "#991b1b" : "#111827",
+        color: "#fff",
+        fontWeight: 600,
+        boxShadow: "0 10px 25px rgba(0,0,0,0.22)",
+      }}
+    >
+      {toast.message}
+    </div>
   );
 }
 
 export default function App(
 ) {
   useEffect(() => {
-    if (
-      'serviceWorker' in navigator &&
-      (location.protocol === 'https:' || location.hostname === 'localhost')
-    ) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
-    }
-  }, []);
+}, []);
 
   return (
     <>
@@ -5613,6 +5078,7 @@ export default function App(
         <Route path="*" element={<Home />} />
       </Routes>
       <footer>PrintQR · Simple online ordering for independent Xerox shops</footer>
+    <PrintToastHost />
     </>
   );
 }
@@ -5638,3 +5104,5 @@ export function handoffScopeToAdvancedEdit(params: { mode: EditorScopeMode; allI
 export function buildMarqueeSelectionIds(ids: string[], activeIds: string[], additive = false): string[] {
   return additive ? Array.from(new Set([...activeIds, ...ids])) : Array.from(new Set(ids));
 }
+
+

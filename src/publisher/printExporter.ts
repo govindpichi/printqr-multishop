@@ -1,4 +1,3 @@
-import { triggerDesktopPdfPrint } from "./desktopPrintBridge";
 import { formatTopCenterPageNumber } from "./pressroomGate";
 import type { CropInstance, SourceAsset } from './cropEngine';
 import type { PhysicalSheet } from './sheetImposition';
@@ -89,20 +88,42 @@ export async function printPdfViaDesktop(
 
 export function triggerBrowserPrint(): void {
   if (typeof window !== 'undefined' && typeof window.print === 'function') {
-    void triggerDesktopPdfPrint({ title: "PrintQR Export", pageCount: 1, copies: 1, colorMode: "color" });
+    window.print();
   }
 }
-export interface PrintableSheetInput {
+export interface PrintableSheetItemInput {
   imageDataUrl?: string;
   imageBytes?: Uint8Array;
-  mimeType?: "image/jpeg" | "image/png";
+  pdfBytes?: Uint8Array;
+  mimeType?: "image/jpeg" | "image/png" | "application/pdf";
+  rotationDeg?: number;
   label?: string;
 }
 
-function decodeDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | null {
-  const match = /^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i.exec(dataUrl.trim());
+export interface PrintableSheetSideInput {
+  items?: PrintableSheetItemInput[];
+  imageDataUrl?: string;
+  imageBytes?: Uint8Array;
+  pdfBytes?: Uint8Array;
+  mimeType?: "image/jpeg" | "image/png" | "application/pdf";
+  rotationDeg?: number;
+  label?: string;
+}
+
+export interface PrintableSheetInput extends PrintableSheetSideInput {
+  back?: PrintableSheetSideInput;
+}
+
+function decodeDataUrl(dataUrl: string): { mime: "image/jpeg" | "image/png" | "application/pdf"; bytes: Uint8Array } | null {
+  const match = /^data:(image\/(?:jpeg|jpg|png)|application\/pdf);base64,(.+)$/i.exec(dataUrl.trim());
   if (!match) return null;
-  const mime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+  const rawMime = match[1].toLowerCase();
+  const mime: "image/jpeg" | "image/png" | "application/pdf" =
+    rawMime === "image/png"
+      ? "image/png"
+      : rawMime === "application/pdf"
+        ? "application/pdf"
+        : "image/jpeg";
   const binary = atob(match[2]);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -111,64 +132,145 @@ function decodeDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | n
   return { mime, bytes };
 }
 
-// Watermark-free export: only top-center page number (${formatTopCenterPageNumber(0)}...) is permitted.
+function normalizeQuarterTurn(deg?: number): 0 | 90 | 180 | 270 {
+  const norm = (((Number(deg) || 0) % 360) + 360) % 360;
+  if (norm >= 315 || norm < 45) return 0;
+  if (norm < 135) return 90;
+  if (norm < 225) return 180;
+  return 270;
+}
+
+// Watermark-free export: only top-center page number is permitted.
 export async function compileSheetsToPdfBase64(
   sheetCount: number,
   paperSize: string = "A4",
   sheets: PrintableSheetInput[] = []
 ): Promise<string> {
   try {
-    const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
+    const { PDFDocument, StandardFonts, degrees, rgb } = await import("pdf-lib");
     const doc = await PDFDocument.create();
     const font = await doc.embedFont(StandardFonts.Helvetica);
     const dims: [number, number] =
       paperSize === "Letter" ? [612, 792] : [595.28, 841.89];
     const margin = 28;
-    const pages = Math.max(1, sheetCount, sheets.length);
+    const totalSheets = Math.max(1, sheetCount, sheets.length);
+    let pageNumber = 0;
 
-    for (let i = 0; i < pages; i += 1) {
+    const drawSide = async (side: PrintableSheetSideInput | undefined, fallbackLabel: string) => {
+      pageNumber += 1;
       const page = doc.addPage(dims);
-      const sheet = sheets[i];
-      let embedded = false;
+      const [pageW, pageH] = dims;
 
-      if (sheet) {
-        let bytes = sheet.imageBytes;
-        let mime = sheet.mimeType;
+      // Top-center page number only
+      const headerText = formatTopCenterPageNumber(pageNumber);
+      const headerWidth = font.widthOfTextAtSize(headerText, 9);
+      page.drawText(headerText, {
+        x: (pageW - headerWidth) / 2,
+        y: pageH - 18,
+        size: 9,
+        font,
+        color: rgb(0.35, 0.38, 0.44),
+      });
 
-        if (!bytes && sheet.imageDataUrl) {
-          const decoded = decodeDataUrl(sheet.imageDataUrl);
+      const rawItems: PrintableSheetItemInput[] =
+        side?.items && side.items.length > 0
+          ? side.items
+          : side
+            ? [side]
+            : [];
+
+      const cols = rawItems.length <= 1 ? 1 : rawItems.length <= 4 ? 2 : 3;
+      const rows = rawItems.length <= 1 ? 1 : Math.ceil(rawItems.length / cols);
+      const gap = 12;
+      const usableW = pageW - margin * 2 - gap * (cols - 1);
+      const usableH = pageH - margin * 2 - 16 - gap * (rows - 1);
+      const cellW = usableW / cols;
+      const cellH = usableH / rows;
+
+      let drewAny = false;
+
+      for (let idx = 0; idx < rawItems.length; idx += 1) {
+        const item = rawItems[idx];
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const cellX = margin + col * (cellW + gap);
+        const cellY = margin + (rows - 1 - row) * (cellH + gap);
+
+        let bytes = item.imageBytes ?? item.pdfBytes;
+        let mime = item.mimeType;
+
+        if (!bytes && item.imageDataUrl) {
+          const decoded = decodeDataUrl(item.imageDataUrl);
           if (decoded) {
             bytes = decoded.bytes;
-            mime = decoded.mime === "image/png" ? "image/png" : "image/jpeg";
+            mime = decoded.mime;
           }
         }
 
-        if (bytes && bytes.length > 0) {
+        if (!bytes || bytes.length === 0) continue;
+
+        const rot = normalizeQuarterTurn(item.rotationDeg);
+
+        if (mime === "application/pdf") {
+          try {
+            const srcPdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
+            const srcPages = srcPdf.getPages();
+            if (srcPages.length > 0) {
+              const [embeddedPage] = await doc.embedPdf(srcPdf, [0]);
+              const scale = Math.min(cellW / embeddedPage.width, cellH / embeddedPage.height, 1);
+              const drawW = embeddedPage.width * scale;
+              const drawH = embeddedPage.height * scale;
+              page.drawPage(embeddedPage, {
+                x: cellX + (cellW - drawW) / 2,
+                y: cellY + (cellH - drawH) / 2,
+                width: drawW,
+                height: drawH,
+                rotate: degrees(rot),
+              });
+              drewAny = true;
+            }
+          } catch {
+            // Fall through to label fallback for this item
+          }
+        } else {
           const img =
             mime === "image/png"
               ? await doc.embedPng(bytes)
               : await doc.embedJpg(bytes);
-          const maxW = dims[0] - margin * 2;
-          const maxH = dims[1] - margin * 2;
-          const scale = Math.min(maxW / img.width, maxH / img.height, 1);
+          const isSwapped = rot === 90 || rot === 270;
+          const effW = isSwapped ? img.height : img.width;
+          const effH = isSwapped ? img.width : img.height;
+          const scale = Math.min(cellW / effW, cellH / effH, 1);
           const drawW = img.width * scale;
           const drawH = img.height * scale;
-          const x = (dims[0] - drawW) / 2;
-          const y = (dims[1] - drawH) / 2;
-          page.drawImage(img, { x, y, width: drawW, height: drawH });
-          embedded = true;
+          page.drawImage(img, {
+            x: cellX + (cellW - drawW) / 2 + (rot === 90 ? drawH : rot === 180 ? drawW : 0),
+            y: cellY + (cellH - drawH) / 2 + (rot === 180 ? drawH : rot === 270 ? drawW : 0),
+            width: drawW,
+            height: drawH,
+            rotate: degrees(rot),
+          });
+          drewAny = true;
         }
       }
 
-      if (!embedded) {
-        const title = sheet?.label ?? `PrintQR Sheet ${i + 1} (${paperSize})`;
+      if (!drewAny) {
+        const title = side?.label ?? fallbackLabel;
         page.drawText(title, {
           x: 48,
-          y: dims[1] - 64,
+          y: pageH - 64,
           size: 14,
           font,
           color: rgb(0.15, 0.15, 0.18),
         });
+      }
+    };
+
+    for (let i = 0; i < totalSheets; i += 1) {
+      const sheet = sheets[i];
+      await drawSide(sheet, `PrintQR Sheet ${i + 1} Front (${paperSize})`);
+      if (sheet?.back) {
+        await drawSide(sheet.back, `PrintQR Sheet ${i + 1} Back (${paperSize})`);
       }
     }
 
@@ -178,7 +280,8 @@ export async function compileSheetsToPdfBase64(
       binary += String.fromCharCode(bytes[i]);
     }
     return btoa(binary);
-  } catch {
+  } catch (err) {
+    console.error("compileSheetsToPdfBase64 failed:", err);
     return "";
   }
 }

@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('pichiqrDesktop', {
   readOriginalFile: (payload) => ipcRenderer.invoke('pichiqr:readOriginalFile', payload),
   listPrinters: () => ipcRenderer.invoke('pichiqr:listPrinters'),
   printCompiledPdf: (payload) => ipcRenderer.invoke('pichiqr:printCompiledPdf', payload),
+  printImages: (payload) => ipcRenderer.invoke('pichiqr:printImages', payload),
   onProtocolUrl: (cb) => {
     const handler = (_event, url) => cb(url);
     ipcRenderer.on('pichiqr:protocolUrl', handler);

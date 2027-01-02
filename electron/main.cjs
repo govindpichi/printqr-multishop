@@ -28,17 +28,19 @@ function isInsideRoot(targetPath, rootDir) {
 }
 
 function sanitizeFirstName(name) {
-  if (!name || typeof name !== 'string') return 'Customer';
-  const firstToken = name.trim().split(/\s+/)[0] || 'Customer';
-  const cleaned = firstToken.replace(/[^a-zA-Z0-9_-]/g, '');
-  return cleaned || 'Customer';
+  const cleaned = String(name ?? "")
+    .normalize("NFC")
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, "")
+    .replace(/\s+/g, "_")
+    .replace(/^[._-]+|[._-]+$/g, "")
+    .trim();
+  if (!cleaned || cleaned === "." || cleaned === "..") return "Customer";
+  return cleaned.slice(0, 48);
 }
-
 function findOrCreateOrderFolder(orderNumber, firstName) {
   const root = getOrdersRoot();
-  const safeCode = String(orderNumber || 'PQ-UNKNOWN')
-    .trim()
-    .replace(/[^a-zA-Z0-9_-]/g, '');
+  const rawCode = String(orderNumber || 'PQ-UNKNOWN').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeCode = rawCode || 'PQ-UNKNOWN';
   const safeFirst = sanitizeFirstName(firstName);
 
   const existing = fs
@@ -91,7 +93,10 @@ ipcMain.handle('pichiqr:saveOriginalFile', (_event, { orderNumber, firstName, fi
   const paths = findOrCreateOrderFolder(orderNumber, firstName);
   const safeFile = path.basename(fileName || `file_${Date.now()}`);
   const targetPath = path.join(paths.originalsDir, safeFile);
-  fs.writeFileSync(targetPath, Buffer.from(base64Data, 'base64'));
+  if (typeof base64Data !== 'string' || !base64Data.trim()) return { ok: false, error: 'Missing file payload' };
+  const buf = Buffer.from(base64Data, 'base64');
+  if (!buf.length) return { ok: false, error: 'Invalid file payload' };
+  fs.writeFileSync(targetPath, buf);
   return { ...paths, filePath: targetPath };
 });
 
@@ -99,7 +104,10 @@ ipcMain.handle('pichiqr:saveOrganizedFile', (_event, { orderNumber, firstName, f
   const paths = findOrCreateOrderFolder(orderNumber, firstName);
   const safeFile = path.basename(fileName || `organized_${Date.now()}.pdf`);
   const targetPath = path.join(paths.organizedDir, safeFile);
-  fs.writeFileSync(targetPath, Buffer.from(base64Data, 'base64'));
+  if (typeof base64Data !== 'string' || !base64Data.trim()) return { ok: false, error: 'Missing file payload' };
+  const buf = Buffer.from(base64Data, 'base64');
+  if (!buf.length) return { ok: false, error: 'Invalid file payload' };
+  fs.writeFileSync(targetPath, buf);
   return { ...paths, filePath: targetPath };
 });
 
@@ -193,8 +201,9 @@ ipcMain.handle('pichiqr:listPrinters', async (event) => {
 
 ipcMain.handle(
   'pichiqr:printCompiledPdf',
-  async (_event, { pdfBase64, deviceName, copies = 1, color = true, duplexMode = 'simplex', saveCopyOrder }) => {
-    const tmpPdf = path.join(os.tmpdir(), `printqr_${Date.now()}.pdf`);
+  async (_event, { pdfBase64, deviceName, copies = 1, color, colorMode, duplexMode = 'simplex', saveCopyOrder }) => {
+    const nonce = `${process.pid}_${Math.random().toString(36).slice(2, 8)}`;
+    const tmpPdf = path.join(os.tmpdir(), `printqr_${Date.now()}_${nonce}.pdf`);
   let cleaned = false;
   const cleanupOnce = () => { if (!cleaned) { cleaned = true; cleanupTempPdf(tmpPdf); } };
     const rawBase64 = typeof pdfBase64 === "string" ? pdfBase64.trim() : "";
@@ -207,7 +216,8 @@ ipcMain.handle(
     }
     fs.writeFileSync(tmpPdf, pdfBuffer);
 
-    if (saveCopyOrder?.orderNumber) {
+    try {
+      if (saveCopyOrder?.orderNumber) {
       const paths = findOrCreateOrderFolder(saveCopyOrder.orderNumber, saveCopyOrder.firstName);
       const outName = path.basename(saveCopyOrder.fileName || `print_${Date.now()}.pdf`);
       fs.writeFileSync(path.join(paths.organizedDir, outName), pdfBuffer);
@@ -217,6 +227,10 @@ ipcMain.handle(
       show: false,
       webPreferences: { sandbox: true },
     });
+    } catch (copyErr) {
+      cleanupOnce();
+      throw copyErr;
+    }
 
     try {
       await printWin.loadFile(tmpPdf);
@@ -227,7 +241,14 @@ ipcMain.handle(
             printBackground: true,
             deviceName: deviceName || undefined,
             copies: Math.max(1, Number(copies) || 1),
-            color: Boolean(color),
+            color:
+              colorMode === 'bw' || colorMode === false
+                ? false
+                : colorMode === 'color' || colorMode === true
+                  ? true
+                  : color !== undefined
+                    ? Boolean(color)
+                    : true,
             duplexMode,
           },
           (success, failureReason) => {
@@ -249,6 +270,29 @@ ipcMain.handle(
     }
   }
 );
+
+ipcMain.handle('pichiqr:printImages', async (_event, { images, deviceName, copies, color, colorMode, duplexMode }) => {
+  if (!Array.isArray(images) || !images.length || !images.every((u) => /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(u))) {
+    return { ok: false, error: 'Nothing to print' };
+  }
+  const file = path.join(os.tmpdir(), `printqr_${Date.now()}.html`);
+  const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  try {
+    const body = images.map((u) => `<img src="${u}">`).join('');
+    fs.writeFileSync(file, `<style>@page{size:A4;margin:0}body{margin:0}img{display:block;width:210mm;height:296mm;break-after:page}img:last-child{break-after:auto}</style>${body}`);
+    await win.loadFile(file);
+    await new Promise((resolve, reject) => win.webContents.print(
+      { silent: true, printBackground: true, deviceName: deviceName || undefined, copies: Math.max(1, Number(copies) || 1), color: Boolean(color), duplexMode },
+      (ok, reason) => (ok ? resolve() : reject(new Error(reason || 'Print failed')))
+    ));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  } finally {
+    win.destroy();
+    cleanupTempPdf(file);
+  }
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

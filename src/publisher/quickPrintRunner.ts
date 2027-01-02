@@ -1,4 +1,4 @@
-import {
+﻿import {
   resolveScopeIds,
   getPrintablePages,
   type PrintScope,
@@ -29,7 +29,7 @@ export interface QuickPrintInput {
   passedAdvancedEdit?: boolean;
 }
 
-export function buildFilterCss(adj?: PageFilterAdjustments): string {
+function buildFilterCss(adj?: PageFilterAdjustments): string {
   const b = adj?.brightness ?? 100;
   const c = adj?.contrast ?? 100;
   const s = adj?.saturation ?? 100;
@@ -45,7 +45,7 @@ export function resolveEffectiveScope(
   return "all";
 }
 
-export async function runQuickPrintFullPower(input: QuickPrintInput): Promise<{
+async function runQuickPrintFullPower(input: QuickPrintInput): Promise<{
   ok: boolean;
   reason?: string;
   effectiveIds: string[];
@@ -89,6 +89,14 @@ export async function runQuickPrintFullPower(input: QuickPrintInput): Promise<{
     pdfBase64: input.pdfBase64 ?? "",
   };
 
+    if (!payload.pdfBase64 || !payload.pdfBase64.trim()) {
+    return {
+      ok: false,
+      reason: "Missing compiled PDF for Quick Print.",
+      effectiveIds,
+      printablePageCount: effectiveIds.length,
+    };
+  }
   const res = await triggerDesktopPdfPrint(payload);
   return {
     ok: res.ok,
@@ -97,3 +105,4 @@ export async function runQuickPrintFullPower(input: QuickPrintInput): Promise<{
     printablePageCount: printablePages.length,
   };
 }
+
